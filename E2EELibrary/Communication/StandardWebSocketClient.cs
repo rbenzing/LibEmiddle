@@ -1,4 +1,5 @@
-﻿using System.Net.WebSockets;
+﻿using E2EELibrary.Communication.Abstract;
+using System.Net.WebSockets;
 
 namespace E2EELibrary.Communication
 {
