@@ -1,4 +1,5 @@
 ﻿using System.Security.Cryptography;
+using LibEmiddle.Domain.Enums;
 
 namespace LibEmiddle.Domain
 {
@@ -74,9 +75,35 @@ namespace LibEmiddle.Domain
         /// </summary>
         public long CreationTimestamp { get; set; }
 
+        /// <summary>
+        /// Gets or sets the cipher suite this bundle belongs to.
+        /// </summary>
+        public CipherSuite CipherSuite { get; set; } = CipherSuite.Classical;
+
+        /// <summary>
+        /// Gets or sets the ML-DSA-87 identity public key (hybrid suite only).
+        /// </summary>
+        public byte[]? PostQuantumIdentityKey { get; set; }
+
+        /// <summary>
+        /// Gets or sets the signed ML-KEM-1024 prekey (encapsulation key; hybrid suite only).
+        /// </summary>
+        public byte[]? PostQuantumPreKey { get; set; }
+
+        /// <summary>
+        /// Gets or sets the identifier of <see cref="PostQuantumPreKey"/> (hybrid suite only).
+        /// </summary>
+        public uint PostQuantumPreKeyId { get; set; }
+
+        /// <summary>
+        /// Gets or sets the ML-DSA-87 signature over the bundle transcript (hybrid suite only).
+        /// </summary>
+        public byte[]? PostQuantumSignature { get; set; }
+
         // Private components - These are never shared
         private byte[]? _identityKeyPrivate;
         private byte[]? _signedPreKeyPrivate;
+        private byte[]? _postQuantumPreKeyPrivate;
         private readonly Dictionary<uint, byte[]> _oneTimePreKeysPrivate = new Dictionary<uint, byte[]>();
 
         /// <summary>
@@ -130,6 +157,31 @@ namespace LibEmiddle.Domain
         }
 
         /// <summary>
+        /// Sets the private portion of the ML-KEM-1024 prekey, in FIPS 203 seed form.
+        /// </summary>
+        /// <param name="privateSeed">The 64-byte ML-KEM-1024 private seed.</param>
+        /// <exception cref="ArgumentNullException">Thrown when privateSeed is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when privateSeed is not the correct size.</exception>
+        public void SetPostQuantumPreKeyPrivate(byte[] privateSeed)
+        {
+            ArgumentNullException.ThrowIfNull(privateSeed, nameof(privateSeed));
+
+            if (privateSeed.Length != Constants.ML_KEM_1024_PRIVATE_SEED_SIZE)
+                throw new ArgumentException($"Invalid ML-KEM-1024 private seed size. Expected {Constants.ML_KEM_1024_PRIVATE_SEED_SIZE} bytes.", nameof(privateSeed));
+
+            _postQuantumPreKeyPrivate = privateSeed.ToArray(); // Create a copy for security
+        }
+
+        /// <summary>
+        /// Gets the private portion of the ML-KEM-1024 prekey, in FIPS 203 seed form.
+        /// </summary>
+        /// <returns>The 64-byte ML-KEM-1024 private seed, or null if not set.</returns>
+        public byte[]? GetPostQuantumPreKeyPrivate()
+        {
+            return _postQuantumPreKeyPrivate?.ToArray(); // Return a copy for security
+        }
+
+        /// <summary>
         /// Sets the private portion of a one-time pre-key.
         /// </summary>
         /// <param name="keyId">The ID of the one-time pre-key.</param>
@@ -169,6 +221,23 @@ namespace LibEmiddle.Domain
         }
 
         /// <summary>
+        /// Destroys the private portion of a one-time pre-key. Call this once the key has been
+        /// used: a one-time pre-key only protects the handshake it was used in for as long as
+        /// its private key no longer exists.
+        /// </summary>
+        /// <param name="keyId">The ID of the one-time pre-key.</param>
+        /// <returns>True if a private key was held for <paramref name="keyId"/> and has been destroyed.</returns>
+        public bool RemoveOneTimePreKeyPrivate(uint keyId)
+        {
+            if (!_oneTimePreKeysPrivate.Remove(keyId, out byte[]? privateKey))
+                return false;
+
+            // Domain layer cannot reference LibEmiddle.Core; ZeroMemory is the BCL equivalent of SecureMemory.SecureClear.
+            CryptographicOperations.ZeroMemory(privateKey);
+            return true;
+        }
+
+        /// <summary>
         /// Creates a public-only version of this bundle that can be safely shared.
         /// </summary>
         /// <returns>An X3DHPublicBundle containing only the public components.</returns>
@@ -187,7 +256,12 @@ namespace LibEmiddle.Domain
                 OneTimePreKeys = OneTimePreKeys.Select(k => k.ToArray()).ToList(),
                 OneTimePreKeyIds = OneTimePreKeyIds.ToList(),
                 ProtocolVersion = ProtocolVersion,
-                CreationTimestamp = CreationTimestamp
+                CreationTimestamp = CreationTimestamp,
+                CipherSuite = CipherSuite,
+                PostQuantumIdentityKey = PostQuantumIdentityKey?.ToArray(),
+                PostQuantumPreKey = PostQuantumPreKey?.ToArray(),
+                PostQuantumPreKeyId = PostQuantumPreKeyId,
+                PostQuantumSignature = PostQuantumSignature?.ToArray()
             };
         }
 
@@ -216,6 +290,15 @@ namespace LibEmiddle.Domain
                 return false;
 
             if (_signedPreKeyPrivate == null || _signedPreKeyPrivate.Length != Constants.X25519_KEY_SIZE)
+                return false;
+
+            if (!HasValidSuiteFields())
+                return false;
+
+            // The hybrid suite cannot complete a handshake without the ML-KEM private key;
+            // the classical suite must not carry one.
+            bool needsPostQuantumPrivate = CipherSuite == CipherSuite.HybridMlKem1024MlDsa87;
+            if (needsPostQuantumPrivate != (_postQuantumPreKeyPrivate != null))
                 return false;
 
             // Validate one-time pre-keys if present
@@ -261,7 +344,10 @@ namespace LibEmiddle.Domain
             if (SignedPreKeyId == 0) // Must be greater than 0
                 return false;
 
-            if (SignedPreKeySignature == null || SignedPreKeySignature.Length != Constants.ED25519_PRIVATE_KEY_SIZE)
+            if (SignedPreKeySignature == null || SignedPreKeySignature.Length != Constants.ED25519_SIGNATURE_SIZE)
+                return false;
+
+            if (!HasValidSuiteFields())
                 return false;
 
             // Validate one-time pre-keys if present
@@ -283,11 +369,21 @@ namespace LibEmiddle.Domain
             return true;
         }
 
+        private bool HasValidSuiteFields() => CipherSuiteFields.AreValidForBundle(
+            CipherSuite, PostQuantumIdentityKey, PostQuantumPreKey, PostQuantumPreKeyId, PostQuantumSignature);
+
         /// <summary>
         /// Securely clears all private key material from memory.
         /// </summary>
         public void ClearPrivateKeys()
         {
+            if (_postQuantumPreKeyPrivate != null)
+            {
+                // Domain layer cannot reference LibEmiddle.Core; ZeroMemory is the BCL equivalent of SecureMemory.SecureClear.
+                CryptographicOperations.ZeroMemory(_postQuantumPreKeyPrivate);
+                _postQuantumPreKeyPrivate = null;
+            }
+
             if (_identityKeyPrivate != null)
             {
                 // Domain layer cannot reference LibEmiddle.Core; ZeroMemory is the BCL equivalent of SecureMemory.SecureClear.

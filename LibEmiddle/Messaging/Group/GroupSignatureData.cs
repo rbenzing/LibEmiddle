@@ -1,7 +1,7 @@
 using System;
-using System.Buffers.Binary;
 using System.IO;
 using System.Text;
+using LibEmiddle.Core;
 using LibEmiddle.Domain;
 
 namespace LibEmiddle.Messaging.Group;
@@ -89,23 +89,9 @@ internal static class GroupSignatureData
         return ms.ToArray();
     }
 
-    private static void WriteField(Stream stream, byte[] value)
-    {
-        WriteUInt32(stream, (uint)value.Length);
-        stream.Write(value, 0, value.Length);
-    }
+    private static void WriteField(Stream stream, byte[] value) => CanonicalEncoding.WriteField(stream, value);
 
-    private static void WriteUInt32(Stream stream, uint value)
-    {
-        Span<byte> buffer = stackalloc byte[sizeof(uint)];
-        BinaryPrimitives.WriteUInt32BigEndian(buffer, value);
-        stream.Write(buffer);
-    }
+    private static void WriteUInt32(Stream stream, uint value) => CanonicalEncoding.WriteUInt32(stream, value);
 
-    private static void WriteInt64(Stream stream, long value)
-    {
-        Span<byte> buffer = stackalloc byte[sizeof(long)];
-        BinaryPrimitives.WriteInt64BigEndian(buffer, value);
-        stream.Write(buffer);
-    }
+    private static void WriteInt64(Stream stream, long value) => CanonicalEncoding.WriteInt64(stream, value);
 }

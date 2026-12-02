@@ -1,9 +1,15 @@
 namespace LibEmiddle.Domain.Enums
 {
     /// <summary>
-    /// Post-quantum cryptographic algorithms supported by LibEmiddle (v2.5 preparation).
-    /// These algorithms are designed to be resistant to attacks by quantum computers.
+    /// Post-quantum cryptographic algorithms known to LibEmiddle.
     /// </summary>
+    /// <remarks>
+    /// Only the ML-KEM (FIPS 203) and ML-DSA (FIPS 204) members are implemented, and only
+    /// where the operating system's cryptographic library provides them. The remaining
+    /// members name algorithms that are not implemented; requesting one fails. CNSA 2.0
+    /// permits only <see cref="MlKem1024"/> and <see cref="MlDsa87"/>, which are the ones the
+    /// hybrid cipher suite uses.
+    /// </remarks>
     public enum PostQuantumAlgorithm
     {
         /// <summary>
@@ -11,77 +17,70 @@ namespace LibEmiddle.Domain.Enums
         /// </summary>
         None = 0,
 
-        // --- NIST-Approved Key Encapsulation Mechanisms (KEMs) ---
+        // --- Key encapsulation mechanisms: ML-KEM, FIPS 203 ---
+        // The standardized ML-KEM is not interoperable with the earlier "Kyber" submissions.
 
         /// <summary>
-        /// Kyber-512 - NIST-approved lattice-based KEM (128-bit security).
-        /// Fast performance, moderate key sizes.
+        /// ML-KEM-512 (FIPS 203), NIST security category 1.
         /// </summary>
-        Kyber512 = 1,
+        MlKem512 = 1,
 
         /// <summary>
-        /// Kyber-768 - NIST-approved lattice-based KEM (192-bit security).
-        /// Balanced performance and security.
+        /// ML-KEM-768 (FIPS 203), NIST security category 3.
         /// </summary>
-        Kyber768 = 2,
+        MlKem768 = 2,
 
         /// <summary>
-        /// Kyber-1024 - NIST-approved lattice-based KEM (256-bit security).
-        /// Higher security, larger key sizes.
+        /// ML-KEM-1024 (FIPS 203), NIST security category 5. The CNSA 2.0 parameter set.
         /// </summary>
-        Kyber1024 = 3,
+        MlKem1024 = 3,
 
-        // --- NIST-Approved Digital Signature Algorithms ---
+        // --- Digital signatures: ML-DSA, FIPS 204 ---
+        // The standardized ML-DSA is not interoperable with the earlier "Dilithium" submissions.
 
         /// <summary>
-        /// Dilithium2 - NIST-approved lattice-based signature (128-bit security).
-        /// Fast verification, moderate signature sizes.
+        /// ML-DSA-44 (FIPS 204), NIST security category 2.
         /// </summary>
-        Dilithium2 = 10,
+        MlDsa44 = 10,
 
         /// <summary>
-        /// Dilithium3 - NIST-approved lattice-based signature (192-bit security).
-        /// Balanced performance and security.
+        /// ML-DSA-65 (FIPS 204), NIST security category 3.
         /// </summary>
-        Dilithium3 = 11,
+        MlDsa65 = 11,
 
         /// <summary>
-        /// Dilithium5 - NIST-approved lattice-based signature (256-bit security).
-        /// Highest security level.
+        /// ML-DSA-87 (FIPS 204), NIST security category 5. The CNSA 2.0 parameter set.
         /// </summary>
-        Dilithium5 = 12,
+        MlDsa87 = 12,
+
+        // --- Not implemented ---
 
         /// <summary>
-        /// FALCON-512 - NIST-approved lattice-based signature (128-bit security).
-        /// Compact signatures, faster than Dilithium.
+        /// FALCON-512 lattice-based signature. Not implemented.
         /// </summary>
         Falcon512 = 20,
 
         /// <summary>
-        /// FALCON-1024 - NIST-approved lattice-based signature (256-bit security).
-        /// Compact signatures with high security.
+        /// FALCON-1024 lattice-based signature. Not implemented.
         /// </summary>
         Falcon1024 = 21,
 
         /// <summary>
-        /// SPHINCS+-SHA256-128f - NIST-approved hash-based signature (128-bit security).
-        /// Stateless, conservative security assumptions.
+        /// SPHINCS+-SHA256-128f hash-based signature. Not implemented.
         /// </summary>
         SPHINCS_SHA256_128f = 30,
 
         /// <summary>
-        /// SPHINCS+-SHA256-192f - NIST-approved hash-based signature (192-bit security).
-        /// Stateless, conservative security assumptions.
+        /// SPHINCS+-SHA256-192f hash-based signature. Not implemented.
         /// </summary>
         SPHINCS_SHA256_192f = 31,
 
         /// <summary>
-        /// SPHINCS+-SHA256-256f - NIST-approved hash-based signature (256-bit security).
-        /// Stateless, conservative security assumptions.
+        /// SPHINCS+-SHA256-256f hash-based signature. Not implemented.
         /// </summary>
         SPHINCS_SHA256_256f = 32,
 
-        // --- Experimental/Research Algorithms (Not NIST-approved yet) ---
+        // --- Experimental/Research Algorithms (not implemented) ---
 
         /// <summary>
         /// SIKE/SIDH - Isogeny-based KEM (experimental, potentially vulnerable).

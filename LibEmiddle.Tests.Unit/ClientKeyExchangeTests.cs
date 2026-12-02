@@ -1,0 +1,278 @@
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using LibEmiddle.API;
+using LibEmiddle.Abstractions;
+using LibEmiddle.Crypto;
+using LibEmiddle.Domain;
+using LibEmiddle.Domain.Enums;
+using LibEmiddle.KeyManagement;
+using LibEmiddle.Messaging.Chat;
+using LibEmiddle.Protocol;
+
+namespace LibEmiddle.Tests.Unit
+{
+    /// <summary>
+    /// Tests session establishment between two independent clients using only what one client
+    /// publishes and what travels between them: a public key bundle one way, a key exchange
+    /// message and encrypted messages the other.
+    /// </summary>
+    [TestClass]
+    public class ClientKeyExchangeTests
+    {
+        private static async Task<LibEmiddleClient> StartClientAsync(ClientIdentityScope scope, KeyExchangeMode mode = KeyExchangeMode.Classical)
+        {
+            var client = new LibEmiddleClient(scope.Options(mode));
+            await client.InitializeAsync();
+            return client;
+        }
+
+        /// <summary>
+        /// Alice opens a session from Bob's published bundle and returns the key exchange
+        /// message she would send him.
+        /// </summary>
+        private static async Task<(IChatSession Session, MailboxMessage KeyExchange)> OpenSessionAsync(
+            LibEmiddleClient alice, LibEmiddleClient bob, X3DHPublicBundle bobBundle)
+        {
+            IChatSession session = await alice.CreateChatSessionAsync(bobBundle);
+            MailboxMessage keyExchange = alice.CreateKeyExchangeMessage(session);
+
+            CollectionAssert.AreEqual(bob.IdentityPublicKey, keyExchange.RecipientKey);
+            return (session, keyExchange);
+        }
+
+        [TestMethod]
+        [DataRow(KeyExchangeMode.Classical)]
+        [DataRow(KeyExchangeMode.Hybrid)]
+        public async Task TwoClients_EstablishASessionFromAPublishedBundle_AndTalkBothWays(KeyExchangeMode mode)
+        {
+            if (mode == KeyExchangeMode.Hybrid)
+                PostQuantumTestSupport.RequirePlatformSupport();
+
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope, mode);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope, mode);
+
+            X3DHPublicBundle bobBundle = await bob.GetPublicKeyBundleAsync();
+            var (aliceSession, keyExchange) = await OpenSessionAsync(alice, bob, bobBundle);
+
+            IChatSession bobSession = await bob.ProcessKeyExchangeMessageAsync(keyExchange);
+            Assert.IsNotNull(bobSession, "Bob must be able to answer a handshake made against the bundle he published.");
+
+            EncryptedMessage toBob = await aliceSession.EncryptAsync("hello Bob");
+            Assert.AreEqual("hello Bob", await bob.ProcessChatMessageAsync(toBob));
+
+            EncryptedMessage toAlice = await bobSession.EncryptAsync("hello Alice");
+            Assert.AreEqual("hello Alice", await alice.ProcessChatMessageAsync(toAlice));
+        }
+
+        [TestMethod]
+        public async Task PublishedBundle_IsTheSameBundleOnEveryCall()
+        {
+            using var scope = new ClientIdentityScope();
+            using LibEmiddleClient bob = await StartClientAsync(scope);
+
+            X3DHPublicBundle first = await bob.GetPublicKeyBundleAsync();
+            X3DHPublicBundle second = await bob.GetPublicKeyBundleAsync();
+
+            Assert.AreEqual(first.SignedPreKeyId, second.SignedPreKeyId);
+            CollectionAssert.AreEqual(first.SignedPreKey, second.SignedPreKey,
+                "Publishing again must not replace the prekeys peers may already be using.");
+            CollectionAssert.AreEqual(first.OneTimePreKeyIds.ToList(), second.OneTimePreKeyIds.ToList());
+        }
+
+        /// <summary>
+        /// A mailbox delivers messages to a client that was offline when they were sent, so
+        /// the prekeys a client published must still work after it restarts.
+        /// </summary>
+        [TestMethod]
+        [DataRow(KeyExchangeMode.Classical)]
+        [DataRow(KeyExchangeMode.Hybrid)]
+        public async Task KeyExchange_SentWhileTheRecipientWasOffline_IsAnsweredAfterARestart(KeyExchangeMode mode)
+        {
+            if (mode == KeyExchangeMode.Hybrid)
+                PostQuantumTestSupport.RequirePlatformSupport();
+
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope, mode);
+
+            X3DHPublicBundle bobBundle;
+            using (LibEmiddleClient bobBeforeRestart = await StartClientAsync(bobScope, mode))
+            {
+                bobBundle = await bobBeforeRestart.GetPublicKeyBundleAsync();
+            }
+
+            using LibEmiddleClient bob = await StartClientAsync(bobScope, mode);
+            var (aliceSession, keyExchange) = await OpenSessionAsync(alice, bob, bobBundle);
+
+            IChatSession bobSession = await bob.ProcessKeyExchangeMessageAsync(keyExchange);
+            Assert.IsNotNull(bobSession, "The restarted client must still hold the private prekeys it published.");
+
+            EncryptedMessage toBob = await aliceSession.EncryptAsync("sent while you were away");
+            Assert.AreEqual("sent while you were away", await bob.ProcessChatMessageAsync(toBob));
+        }
+
+        [TestMethod]
+        public async Task PublishedBundle_NoLongerOffersAOneTimePreKeyThatHasBeenUsed()
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+
+            X3DHPublicBundle bobBundle = await bob.GetPublicKeyBundleAsync();
+            var (aliceSession, keyExchange) = await OpenSessionAsync(alice, bob, bobBundle);
+            uint usedId = ((ChatSession)aliceSession).InitialMessageData.RecipientOneTimePreKeyId.Value;
+            Assert.IsNotNull(await bob.ProcessKeyExchangeMessageAsync(keyExchange));
+
+            X3DHPublicBundle republished = await bob.GetPublicKeyBundleAsync();
+
+            CollectionAssert.DoesNotContain(republished.OneTimePreKeyIds.ToList(), usedId,
+                "A one-time prekey is refused the second time, so it must not be offered again.");
+            Assert.AreEqual(republished.OneTimePreKeyIds.Count, republished.OneTimePreKeys.Count);
+            using var cryptoProvider = new CryptoProvider();
+            Assert.IsTrue(await new X3DHProtocol(cryptoProvider).ValidateKeyBundleAsync(republished));
+        }
+
+        /// <summary>
+        /// A transport may deliver a key exchange message twice, and an attacker can replay
+        /// one. Answering it again would put the session back in its initial state.
+        /// </summary>
+        /// <param name="withOneTimePreKey">
+        /// Whether the handshake used a one-time prekey. When it did, the spent prekey also
+        /// stops a second attempt; when the bundle had none left to offer, only the check for
+        /// an existing session does.
+        /// </param>
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task KeyExchange_DeliveredTwice_DoesNotResetTheSession(bool withOneTimePreKey)
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+            X3DHPublicBundle bobBundle = await bob.GetPublicKeyBundleAsync();
+            if (!withOneTimePreKey)
+            {
+                bobBundle.OneTimePreKeys.Clear();
+                bobBundle.OneTimePreKeyIds.Clear();
+            }
+
+            var (aliceSession, keyExchange) = await OpenSessionAsync(alice, bob, bobBundle);
+            Assert.AreEqual(withOneTimePreKey, ((ChatSession)aliceSession).InitialMessageData.RecipientOneTimePreKeyId.HasValue);
+            IChatSession bobSession = await bob.ProcessKeyExchangeMessageAsync(keyExchange);
+            Assert.AreEqual("one", await bob.ProcessChatMessageAsync(await aliceSession.EncryptAsync("one")));
+            Assert.AreEqual("reply", await alice.ProcessChatMessageAsync(await bobSession.EncryptAsync("reply")));
+
+            Assert.IsNull(await bob.ProcessKeyExchangeMessageAsync(keyExchange),
+                "The repeated handshake must not produce a second session.");
+
+            Assert.AreEqual("two", await bob.ProcessChatMessageAsync(await aliceSession.EncryptAsync("two")),
+                "The established session must be untouched by the repeated handshake.");
+        }
+
+        [TestMethod]
+        [DataRow("LibEmiddle/v2.0", DisplayName = "protocol 2: unauthenticated message headers")]
+        [DataRow("LibEmiddle/v4.0", DisplayName = "a newer major version")]
+        [DataRow(null, DisplayName = "no version stated")]
+        public async Task KeyExchange_ForAnotherProtocolVersion_IsRefused(string version)
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+            var (_, keyExchange) = await OpenSessionAsync(alice, bob, await bob.GetPublicKeyBundleAsync());
+            string genuineVersion = keyExchange.Metadata["ProtocolVersion"];
+
+            if (version == null)
+                keyExchange.Metadata.Remove("ProtocolVersion");
+            else
+                keyExchange.Metadata["ProtocolVersion"] = version;
+
+            Assert.IsNull(await bob.ProcessKeyExchangeMessageAsync(keyExchange));
+
+            keyExchange.Metadata["ProtocolVersion"] = genuineVersion;
+            Assert.AreEqual(ProtocolVersion.FULL_VERSION, genuineVersion);
+            Assert.IsNotNull(await bob.ProcessKeyExchangeMessageAsync(keyExchange),
+                "Refusing a handshake for its version must not use up the prekeys it names.");
+        }
+
+        /// <summary>
+        /// A client restarted with a different key exchange mode cannot publish the bundle it
+        /// stored before: that bundle belongs to the other cipher suite.
+        /// </summary>
+        [TestMethod]
+        public async Task PublishedBundle_AfterTheKeyExchangeModeChanges_IsReplacedByOneOfTheNewSuite()
+        {
+            PostQuantumTestSupport.RequirePlatformSupport();
+            using var scope = new ClientIdentityScope();
+
+            X3DHPublicBundle classicalBundle;
+            using (LibEmiddleClient classical = await StartClientAsync(scope, KeyExchangeMode.Classical))
+            {
+                classicalBundle = await classical.GetPublicKeyBundleAsync();
+            }
+
+            using LibEmiddleClient hybrid = await StartClientAsync(scope, KeyExchangeMode.Hybrid);
+            X3DHPublicBundle hybridBundle = await hybrid.GetPublicKeyBundleAsync();
+
+            Assert.AreEqual(CipherSuite.Classical, classicalBundle.CipherSuite);
+            Assert.AreEqual(CipherSuite.HybridMlKem1024MlDsa87, hybridBundle.CipherSuite);
+            CollectionAssert.AreEqual(classicalBundle.IdentityKey, hybridBundle.IdentityKey);
+        }
+
+        /// <summary>
+        /// A one-time prekey protects its handshake only once its private key is gone. The
+        /// copy in key storage must go too, or stealing the stored bundle later would still
+        /// expose the handshake.
+        /// </summary>
+        [TestMethod]
+        public async Task UsedOneTimePreKey_IsNoLongerHeldInKeyStorage()
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+            using var store = new CryptoProvider();
+            string storedBundleId = $"libemiddle:prekeys:{Convert.ToHexString(bob.IdentityPublicKey)}";
+            byte[] bobIdentityPrivateKey = await store.RetrieveKeyAsync(bobScope.PrivateKeyId);
+
+            X3DHPublicBundle bobBundle = await bob.GetPublicKeyBundleAsync();
+            var (aliceSession, keyExchange) = await OpenSessionAsync(alice, bob, bobBundle);
+            uint usedId = ((ChatSession)aliceSession).InitialMessageData.RecipientOneTimePreKeyId.Value;
+
+            X3DHKeyBundle before = LocalKeyBundleSerializer.Deserialize(
+                await new CryptoProvider().RetrieveKeyAsync(storedBundleId), bobIdentityPrivateKey);
+            Assert.IsNotNull(before.GetOneTimePreKeyPrivate(usedId), "The prekey is stored until it is used.");
+
+            Assert.IsNotNull(await bob.ProcessKeyExchangeMessageAsync(keyExchange));
+
+            X3DHKeyBundle after = LocalKeyBundleSerializer.Deserialize(
+                await new CryptoProvider().RetrieveKeyAsync(storedBundleId), bobIdentityPrivateKey);
+            CollectionAssert.DoesNotContain(after.OneTimePreKeyIds, usedId);
+            Assert.AreEqual(before.OneTimePreKeyIds.Count - 1, after.OneTimePreKeyIds.Count,
+                "Only the used prekey is removed.");
+        }
+
+        [TestMethod]
+        public async Task KeyExchange_ForABundleThisClientNeverPublished_IsRefused()
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using var strangerScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+            using LibEmiddleClient stranger = await StartClientAsync(strangerScope);
+
+            X3DHPublicBundle strangerBundle = await stranger.GetPublicKeyBundleAsync();
+            await bob.GetPublicKeyBundleAsync();
+            IChatSession session = await alice.CreateChatSessionAsync(strangerBundle);
+
+            Assert.IsNull(await bob.ProcessKeyExchangeMessageAsync(alice.CreateKeyExchangeMessage(session)));
+        }
+    }
+}

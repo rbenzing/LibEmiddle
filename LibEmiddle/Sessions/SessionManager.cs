@@ -45,10 +45,7 @@ namespace LibEmiddle.Sessions
         /// Tracks consumed OPK IDs so that the same one-time prekey is never used twice.
         /// The storage path for the consumed-ID list is co-located with the session storage.
         /// </summary>
-        internal readonly OPKManager _opkManager = new OPKManager(sessionStoragePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LibEmiddle",
-            "Keys"));
+        internal readonly OPKManager _opkManager = new OPKManager(sessionStoragePath ?? StoragePaths.Keys);
 
         /// <summary>
         /// The caller's active local key bundle, held so that replenishment can reference
@@ -56,6 +53,19 @@ namespace LibEmiddle.Sessions
         /// </summary>
         private X3DHKeyBundle? _localKeyBundle;
         private readonly SemaphoreSlim _localBundleLock = new(1, 1);
+
+        /// <summary>
+        /// Serializes loading or creating the local key bundle, so that two callers asking for
+        /// it at the same time cannot each create one.
+        /// </summary>
+        private readonly SemaphoreSlim _localBundleLoadLock = new(1, 1);
+
+        /// <summary>
+        /// Key storage ID of this identity's own key bundle. It is derived from the identity
+        /// public key so that two identities never share stored prekeys.
+        /// </summary>
+        private readonly string _localBundleKeyId =
+            $"libemiddle:prekeys:{Convert.ToHexString(identityKeyPair.PublicKey ?? [])}";
 
         private readonly ConcurrentDictionary<string, ISession> _activeSessions = new();
 
@@ -280,14 +290,13 @@ namespace LibEmiddle.Sessions
                     throw new ArgumentException("Invalid recipient key bundle", nameof(recipientKey));
                 }
 
-                // Generate a unique session ID
-                string sessionId = $"chat-{Convert.ToBase64String(recipientKey).Substring(0, 8)}-{Guid.NewGuid():N}";
-
-                // Use the protocol adapter to prepare a session with both X3DH and Double Ratchet
+                // Use the protocol adapter to prepare a session with both X3DH and Double Ratchet.
+                // The session ID is derived from the handshake, so the recipient computes the
+                // same one when it answers the key exchange message.
                 var (drSession, initialMessageData) = await _protocolAdapter.PrepareSenderSessionAsync(
                     recipientBundle,
-                    _identityKeyPair,
-                    sessionId);
+                    _identityKeyPair);
+                string sessionId = drSession.SessionId;
 
                 // Create the chat session
                 var chatSession = new ChatSession(
@@ -372,6 +381,19 @@ namespace LibEmiddle.Sessions
                     return null;
                 }
 
+                // The session ID is derived from the handshake, giving the one the sender uses.
+                string sessionId = HandshakeSessionId.Derive(initialMessageData, _identityKeyPair.PublicKey!);
+
+                // A key exchange message can be delivered more than once, by the transport or by
+                // an attacker. Answering it again would put the session back in its initial
+                // state and it could no longer read what the peer sends next.
+                if (await FindChatSessionAsync(sessionId) != null)
+                {
+                    LoggingManager.LogSecurityEvent("SessionManager",
+                        $"Ignored a repeated key exchange message: session {sessionId} already exists.");
+                    return null;
+                }
+
                 // Atomically check-and-mark the OPK as consumed BEFORE any key agreement work.
                 // TryConsume performs the Contains check and HashSet.Add inside a single lock
                 // acquisition, so two concurrent X3DH arrivals with the same OPK ID cannot both
@@ -405,14 +427,26 @@ namespace LibEmiddle.Sessions
                         $"OPK {opkId} atomically consumed before key agreement.");
                 }
 
-                // Generate a unique session ID
-                string sessionId = $"chat-{Convert.ToBase64String(mailboxMessage.SenderKey).Substring(0, 8)}-{Guid.NewGuid():N}";
-
                 // Use the protocol adapter to prepare a receiver session
-                var drSession = await _protocolAdapter.PrepareReceiverSessionAsync(
-                    initialMessageData,
-                    recipientBundle,
-                    sessionId);
+                DoubleRatchetSession drSession;
+                try
+                {
+                    drSession = await _protocolAdapter.PrepareReceiverSessionAsync(
+                        initialMessageData,
+                        recipientBundle,
+                        sessionId);
+                }
+                finally
+                {
+                    // The one-time prekey is spent whether or not the handshake succeeded. Its
+                    // private key is destroyed, in memory and at rest, so that a later compromise
+                    // of this client cannot recover the handshake it was used in.
+                    if (initialMessageData.RecipientOneTimePreKeyId is uint usedOpkId &&
+                        recipientBundle.RemoveOneTimePreKeyPrivate(usedOpkId))
+                    {
+                        await PersistLocalKeyBundleAsync(recipientBundle);
+                    }
+                }
 
                 // Create the chat session
                 var chatSession = new ChatSession(
@@ -527,6 +561,25 @@ namespace LibEmiddle.Sessions
         }
 
         /// <summary>
+        /// Finds a chat session by ID among the active sessions and then in persistent storage.
+        /// </summary>
+        /// <returns>The session, or null if there is none with this ID.</returns>
+        private async Task<IChatSession?> FindChatSessionAsync(string sessionId)
+        {
+            if (_activeSessions.TryGetValue(sessionId, out var active))
+                return active as IChatSession;
+
+            IChatSession? stored = await LoadChatSessionAsync(sessionId);
+            if (stored is ChatSession chatSession)
+            {
+                _activeSessions[sessionId] = chatSession;
+                IndexChatSession(chatSession);
+            }
+
+            return stored;
+        }
+
+        /// <summary>
         /// Loads a group session from persistent storage using the new consolidated GroupSession.
         /// </summary>
         /// <param name="sessionId">The ID of the session to load.</param>
@@ -614,16 +667,100 @@ namespace LibEmiddle.Sessions
         /// </summary>
         /// <param name="numOneTimeKeys">Number of one-time prekeys to generate.</param>
         /// <returns>A complete X3DH key bundle.</returns>
+        /// <remarks>
+        /// The new bundle replaces the current one, in memory and in key storage. Key exchange
+        /// messages made against the bundle it replaces can no longer be answered.
+        /// </remarks>
         public async Task<X3DHKeyBundle> CreateLocalKeyBundleAsync(int numOneTimeKeys = 10)
         {
             ThrowIfDisposed();
 
+            await _localBundleLoadLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await CreateAndRegisterLocalKeyBundleAsync(numOneTimeKeys).ConfigureAwait(false);
+            }
+            finally
+            {
+                _localBundleLoadLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Returns this client's current key bundle: the one in memory, or else the one in key
+        /// storage from an earlier run.
+        /// </summary>
+        /// <returns>The bundle, or null if this identity has none yet.</returns>
+        public async Task<X3DHKeyBundle?> GetLocalKeyBundleAsync()
+        {
+            ThrowIfDisposed();
+
+            await _localBundleLoadLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await GetOrLoadLocalKeyBundleAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _localBundleLoadLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Returns the public part of this client's current key bundle, creating the bundle if
+        /// the identity has none yet. Every call returns the same prekeys, so a bundle that has
+        /// been handed to peers stays answerable; one-time prekeys that have been used are left out.
+        /// </summary>
+        /// <param name="numOneTimeKeys">Number of one-time prekeys to generate if a bundle has to be created.</param>
+        public async Task<X3DHPublicBundle> GetLocalPublicKeyBundleAsync(int numOneTimeKeys = 10)
+        {
+            ThrowIfDisposed();
+
+            X3DHKeyBundle bundle;
+            await _localBundleLoadLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                bundle = await GetOrLoadLocalKeyBundleAsync().ConfigureAwait(false)
+                    ?? await CreateAndRegisterLocalKeyBundleAsync(numOneTimeKeys).ConfigureAwait(false);
+            }
+            finally
+            {
+                _localBundleLoadLock.Release();
+            }
+
+            X3DHPublicBundle publicBundle;
+            await _localBundleLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                publicBundle = bundle.ToPublicBundle();
+            }
+            finally
+            {
+                _localBundleLock.Release();
+            }
+
+            // A one-time prekey is refused the second time it is used, so it is not offered again.
+            for (int i = publicBundle.OneTimePreKeyIds.Count - 1; i >= 0; i--)
+            {
+                if (_opkManager.IsConsumed(publicBundle.OneTimePreKeyIds[i]))
+                {
+                    publicBundle.OneTimePreKeyIds.RemoveAt(i);
+                    publicBundle.OneTimePreKeys.RemoveAt(i);
+                }
+            }
+
+            return publicBundle;
+        }
+
+        /// <summary>Caller must hold <see cref="_localBundleLoadLock"/>.</summary>
+        private async Task<X3DHKeyBundle> CreateAndRegisterLocalKeyBundleAsync(int numOneTimeKeys)
+        {
             try
             {
                 LoggingManager.LogInformation("SessionManager", $"Creating local X3DH key bundle with {numOneTimeKeys} one-time keys");
-                var bundle = await _x3dhProtocol.CreateKeyBundleAsync(_identityKeyPair, numOneTimeKeys);
+                var bundle = await _x3dhProtocol.CreateKeyBundleAsync(_identityKeyPair, numOneTimeKeys).ConfigureAwait(false);
                 // Register the new bundle so OPK tracking has a reference to the current OPK list.
-                await RegisterLocalKeyBundleAsync(bundle);
+                await RegisterLocalKeyBundleAsync(bundle).ConfigureAwait(false);
                 return bundle;
             }
             catch (Exception ex)
@@ -633,17 +770,87 @@ namespace LibEmiddle.Sessions
             }
         }
 
+        /// <summary>Caller must hold <see cref="_localBundleLoadLock"/>.</summary>
+        private async Task<X3DHKeyBundle?> GetOrLoadLocalKeyBundleAsync()
+        {
+            X3DHKeyBundle? bundle;
+            await _localBundleLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                bundle = _localKeyBundle;
+            }
+            finally
+            {
+                _localBundleLock.Release();
+            }
+
+            if (bundle != null)
+                return bundle;
+
+            bundle = await LoadStoredLocalKeyBundleAsync().ConfigureAwait(false);
+            if (bundle != null)
+                await SetLocalKeyBundleAsync(bundle).ConfigureAwait(false);
+
+            return bundle;
+        }
+
+        /// <summary>
+        /// Reads this identity's key bundle from key storage, if it stored one in an earlier run
+        /// and the bundle is still one this client would publish.
+        /// </summary>
+        private async Task<X3DHKeyBundle?> LoadStoredLocalKeyBundleAsync()
+        {
+            byte[]? data = await _cryptoProvider.RetrieveKeyAsync(_localBundleKeyId).ConfigureAwait(false);
+            if (data == null)
+                return null;
+
+            try
+            {
+                X3DHKeyBundle? bundle = LocalKeyBundleSerializer.Deserialize(data, _identityKeyPair.PrivateKey!);
+
+                // Validating with this client's own protocol instance also rejects a bundle of
+                // another cipher suite or of a protocol version this client no longer speaks,
+                // for example after the key exchange mode was changed or the library upgraded.
+                if (bundle == null ||
+                    !SecureMemory.SecureCompare(bundle.IdentityKey, _identityKeyPair.PublicKey!) ||
+                    !await _x3dhProtocol.ValidateKeyBundleAsync(bundle.ToPublicBundle()).ConfigureAwait(false))
+                {
+                    LoggingManager.LogWarning("SessionManager",
+                        "The stored local key bundle cannot be used by this client (it is damaged, or was made " +
+                        "for a different cipher suite or protocol version). A new bundle will be created.");
+                    return null;
+                }
+
+                LoggingManager.LogInformation("SessionManager", "Loaded the stored local key bundle");
+                return bundle;
+            }
+            finally
+            {
+                SecureMemory.SecureClear(data);
+            }
+        }
+
         /// <summary>
         /// Registers the current local X3DH key bundle with the OPK manager so that
         /// consumed-OPK tracking can determine the available count and trigger replenishment.
         /// Call this whenever the local bundle changes (e.g., after replenishment).
         /// </summary>
         /// <param name="bundle">The active local key bundle.</param>
-        public Task RegisterLocalKeyBundleAsync(X3DHKeyBundle bundle)
+        /// <remarks>
+        /// The bundle is also written to key storage, replacing any bundle stored for this
+        /// identity, so that its prekeys can still be answered after a restart.
+        /// </remarks>
+        public async Task RegisterLocalKeyBundleAsync(X3DHKeyBundle bundle)
         {
             ArgumentNullException.ThrowIfNull(bundle);
 
-            _localBundleLock.Wait();
+            await SetLocalKeyBundleAsync(bundle).ConfigureAwait(false);
+            await PersistLocalKeyBundleAsync(bundle).ConfigureAwait(false);
+        }
+
+        private async Task SetLocalKeyBundleAsync(X3DHKeyBundle bundle)
+        {
+            await _localBundleLock.WaitAsync().ConfigureAwait(false);
             try
             {
                 _localKeyBundle = bundle;
@@ -658,8 +865,43 @@ namespace LibEmiddle.Sessions
             {
                 await ReplenishOPKsAsync(count).ConfigureAwait(false);
             });
+        }
 
-            return Task.CompletedTask;
+        /// <summary>
+        /// Writes <paramref name="bundle"/> to key storage if it is the current local bundle.
+        /// Called whenever the bundle's private prekeys change.
+        /// </summary>
+        /// <remarks>
+        /// The lock is held across the write so that concurrent changes are stored in order and
+        /// the newest state is what remains on disk.
+        /// </remarks>
+        private async Task PersistLocalKeyBundleAsync(X3DHKeyBundle bundle)
+        {
+            await _localBundleLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (!ReferenceEquals(bundle, _localKeyBundle))
+                    return;
+
+                byte[] data = LocalKeyBundleSerializer.Serialize(bundle);
+                try
+                {
+                    if (!await _cryptoProvider.StoreKeyAsync(_localBundleKeyId, data).ConfigureAwait(false))
+                    {
+                        LoggingManager.LogError("SessionManager",
+                            "The local key bundle could not be written to key storage. The prekeys this client " +
+                            "publishes will stop being answerable when it restarts.");
+                    }
+                }
+                finally
+                {
+                    SecureMemory.SecureClear(data);
+                }
+            }
+            finally
+            {
+                _localBundleLock.Release();
+            }
         }
 
         /// <summary>
@@ -738,6 +980,8 @@ namespace LibEmiddle.Sessions
                 {
                     _localBundleLock.Release();
                 }
+
+                await PersistLocalKeyBundleAsync(bundle).ConfigureAwait(false);
 
                 int available = _opkManager.GetAvailableCount(bundle.OneTimePreKeyIds);
                 LoggingManager.LogInformation("SessionManager",
@@ -820,6 +1064,31 @@ namespace LibEmiddle.Sessions
         }
 
         /// <summary>
+        /// Builds the key exchange message for a chat session this manager opened as the
+        /// initiator, addressed to the session's remote party.
+        /// </summary>
+        /// <exception cref="ArgumentException">
+        /// If the session was not opened by this manager as the initiator.
+        /// </exception>
+        public MailboxMessage CreateKeyExchangeMessage(IChatSession session)
+        {
+            ThrowIfDisposed();
+            ArgumentNullException.ThrowIfNull(session);
+
+            if (session is not ChatSession { InitialMessageData: { } initialMessageData } chatSession)
+            {
+                throw new ArgumentException(
+                    "The session has no key exchange message: it was not opened by this client as the initiator.",
+                    nameof(session));
+            }
+
+            return _protocolAdapter.CreateKeyExchangeMessage(
+                initialMessageData,
+                chatSession.RemotePublicKey,
+                _identityKeyPair.PublicKey!);
+        }
+
+        /// <summary>
         /// Attempts to find the session ID for an incoming message based on the
         /// sender's identity key, enabling O(1) routing.
         /// </summary>
@@ -887,6 +1156,7 @@ namespace LibEmiddle.Sessions
             {
                 _operationLock.Dispose();
                 _localBundleLock.Dispose();
+                _localBundleLoadLock.Dispose();
 
                 // Dispose all active sessions
                 foreach (var session in _activeSessions.Values)

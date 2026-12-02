@@ -8,18 +8,16 @@ namespace LibEmiddle.Domain
     public class PostQuantumOptions
     {
         /// <summary>
-        /// The preferred post-quantum algorithm.
+        /// The preferred post-quantum algorithm. Defaults to ML-KEM-1024, the CNSA 2.0
+        /// parameter set and the one <see cref="KeyExchangeMode.Hybrid"/> uses.
         /// </summary>
-        public PostQuantumAlgorithm PreferredAlgorithm { get; set; } = PostQuantumAlgorithm.Kyber768;
+        public PostQuantumAlgorithm PreferredAlgorithm { get; set; } = PostQuantumAlgorithm.MlKem1024;
 
         /// <summary>
-        /// Fallback algorithms if the preferred one is not available.
+        /// Fallback algorithms if the preferred one is not available. Empty by default:
+        /// falling back to a different parameter set is a downgrade and must be asked for.
         /// </summary>
-        public List<PostQuantumAlgorithm> FallbackAlgorithms { get; set; } = new()
-        {
-            PostQuantumAlgorithm.Kyber512,
-            PostQuantumAlgorithm.Kyber1024
-        };
+        public List<PostQuantumAlgorithm> FallbackAlgorithms { get; set; } = new();
 
         /// <summary>
         /// Performance profile preference.
@@ -111,10 +109,9 @@ namespace LibEmiddle.Domain
         /// </summary>
         public static PostQuantumOptions ForSpeed() => new()
         {
-            PreferredAlgorithm = PostQuantumAlgorithm.Kyber512,
+            PreferredAlgorithm = PostQuantumAlgorithm.MlKem512,
             PerformanceProfile = PostQuantumPerformance.Speed,
             MinimumSecurityLevel = PostQuantumSecurityLevel.Level1,
-            FallbackAlgorithms = new() { PostQuantumAlgorithm.Falcon512 }
         };
 
         /// <summary>
@@ -122,12 +119,11 @@ namespace LibEmiddle.Domain
         /// </summary>
         public static PostQuantumOptions ForSecurity() => new()
         {
-            PreferredAlgorithm = PostQuantumAlgorithm.Kyber1024,
+            PreferredAlgorithm = PostQuantumAlgorithm.MlKem1024,
             PerformanceProfile = PostQuantumPerformance.Conservative,
             MinimumSecurityLevel = PostQuantumSecurityLevel.Level3,
             EnableSideChannelProtection = true,
             RequireNistApproved = true,
-            FallbackAlgorithms = new() { PostQuantumAlgorithm.Dilithium5, PostQuantumAlgorithm.SPHINCS_SHA256_256f }
         };
 
         /// <summary>
@@ -135,11 +131,10 @@ namespace LibEmiddle.Domain
         /// </summary>
         public static PostQuantumOptions ForSize() => new()
         {
-            PreferredAlgorithm = PostQuantumAlgorithm.Falcon512,
+            PreferredAlgorithm = PostQuantumAlgorithm.MlKem512,
             PerformanceProfile = PostQuantumPerformance.Size,
             MaxKeySize = 4096, // 4KB
             MaxSignatureSize = 2048, // 2KB
-            FallbackAlgorithms = new() { PostQuantumAlgorithm.Kyber512 }
         };
 
         /// <summary>
@@ -147,10 +142,9 @@ namespace LibEmiddle.Domain
         /// </summary>
         public static PostQuantumOptions ForHybrid() => new()
         {
-            PreferredAlgorithm = PostQuantumAlgorithm.Kyber768,
+            PreferredAlgorithm = PostQuantumAlgorithm.MlKem1024,
             EnableHybridMode = true,
             MinimumSecurityLevel = PostQuantumSecurityLevel.Level2,
-            FallbackAlgorithms = new() { PostQuantumAlgorithm.Kyber512, PostQuantumAlgorithm.Kyber1024 }
         };
 
         /// <summary>
@@ -239,17 +233,12 @@ namespace LibEmiddle.Domain
         {
             return algorithm switch
             {
-                PostQuantumAlgorithm.Kyber512 or
-                PostQuantumAlgorithm.Kyber768 or
-                PostQuantumAlgorithm.Kyber1024 or
-                PostQuantumAlgorithm.Dilithium2 or
-                PostQuantumAlgorithm.Dilithium3 or
-                PostQuantumAlgorithm.Dilithium5 or
-                PostQuantumAlgorithm.Falcon512 or
-                PostQuantumAlgorithm.Falcon1024 or
-                PostQuantumAlgorithm.SPHINCS_SHA256_128f or
-                PostQuantumAlgorithm.SPHINCS_SHA256_192f or
-                PostQuantumAlgorithm.SPHINCS_SHA256_256f => true,
+                PostQuantumAlgorithm.MlKem512 or
+                PostQuantumAlgorithm.MlKem768 or
+                PostQuantumAlgorithm.MlKem1024 or
+                PostQuantumAlgorithm.MlDsa44 or
+                PostQuantumAlgorithm.MlDsa65 or
+                PostQuantumAlgorithm.MlDsa87 => true,
                 _ => false
             };
         }
@@ -261,7 +250,7 @@ namespace LibEmiddle.Domain
         {
             return useCase.ToLowerInvariant() switch
             {
-                "messaging" or "chat" => ForSpeed(),
+                "messaging" or "chat" => ForSecurity(),
                 "document" or "file" => ForSecurity(),
                 "mobile" or "iot" => ForSize(),
                 "enterprise" or "corporate" => ForHybrid(),

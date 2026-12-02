@@ -19,7 +19,7 @@
 
 ---
 
-A comprehensive, production-ready end-to-end encryption library for .NET applications implementing modern cryptographic protocols with a focus on security, privacy, and usability. Now with advanced features including post-quantum cryptography preparation, WebRTC transport, message batching, and enterprise-grade monitoring capabilities.
+A comprehensive, production-ready end-to-end encryption library for .NET applications implementing modern cryptographic protocols with a focus on security, privacy, and usability. Now with advanced features including opt-in hybrid post-quantum key exchange, WebRTC transport, message batching, and enterprise-grade monitoring capabilities.
 
 ---
 
@@ -60,7 +60,7 @@ var encryptedMessage = await chatSession.EncryptAsync("Hello, secure world!");
 - **Double Ratchet Algorithm** - Continuous key rotation for forward secrecy
 - **AES-GCM Encryption** - Authenticated encryption with strong integrity guarantees
 - **Ed25519 & X25519** - Modern elliptic curve cryptography for digital signatures and key exchange
-- **Post-Quantum Cryptography** - API scaffolding only; see [Future Roadmap](#-future-roadmap) before use
+- **Hybrid Post-Quantum Key Exchange** - Opt-in X25519 + ML-KEM-1024 handshake with Ed25519 + ML-DSA-87 signed prekeys; see [Post-Quantum Cryptography](#-post-quantum-cryptography) for what it does and does not cover
 - **Advanced Key Rotation** - Sophisticated key rotation policies and monitoring
 - **Replay Attack Protection** - Per-sender message ID deduplication in both chat and group sessions
 - **Post-Removal Forward Secrecy** - Group chain key rotated immediately on member removal
@@ -86,13 +86,34 @@ var encryptedMessage = await chatSession.EncryptAsync("Hello, secure world!");
 - **Feature Flags** - Gradual rollout and configuration of new capabilities (v2.5)
 - **Enterprise Monitoring** - Built-in diagnostics, plus retry / circuit-breaker / timeout via `ResilienceManager`
 
-> **Note**: connection pooling, session backup, advanced key-rotation scheduling, WebRTC transport, and
-> post-quantum crypto are present as **API stubs only** — they satisfy their interfaces but perform no
+> **Note**: connection pooling, session backup, advanced key-rotation scheduling and WebRTC transport
+> are present as **API stubs only** — they satisfy their interfaces but perform no
 > real work. See [Feature Maturity](#-feature-maturity) before depending on them.
 
 ---
 
 ## 💬 Individual Chat Sessions
+
+Two clients establish a session with one bundle and one key exchange message:
+
+```csharp
+// Bob publishes his key bundle. It is the same bundle on every call and survives restarts.
+X3DHPublicBundle bobBundle = await bob.GetPublicKeyBundleAsync();
+
+// Alice opens a session from the bundle and sends Bob the key exchange message.
+IChatSession aliceSession = await alice.CreateChatSessionAsync(bobBundle);
+MailboxMessage keyExchange = alice.CreateKeyExchangeMessage(aliceSession);
+
+// Bob answers it, which creates the same session on his side.
+IChatSession bobSession = await bob.ProcessKeyExchangeMessageAsync(keyExchange);
+
+// Either side can now encrypt; the other decrypts.
+EncryptedMessage message = await aliceSession.EncryptAsync("Hello Bob!");
+string text = await bob.ProcessChatMessageAsync(message);
+```
+
+Deliver the `EncryptedMessage` exactly as produced: its header is authenticated, so a field
+changed on the way makes the message fail to decrypt.
 
 ```csharp
 // First contact: supply the recipient's full X3DHPublicBundle as UTF-8 JSON bytes.
@@ -420,23 +441,39 @@ await client.SendChatMessageAsync(recipientKey, "Message 3");
 // All three messages sent in a single compressed batch
 ```
 
-### 🔐 Post-Quantum Cryptography Preparation
+### 🔐 Post-Quantum Cryptography
 
 ```csharp
-// Configure post-quantum crypto algorithms (preparation for future)
 var options = new LibEmiddleClientOptions
 {
-    PostQuantumOptions = new PostQuantumOptions
-    {
-        Algorithm = PostQuantumAlgorithm.Kyber1024,
-        EnableHybridMode = true, // Classical + Post-quantum
-        KeyExchangeMode = KeyExchangeMode.Hybrid
-    }
+    TransportType = TransportType.Http,
+    ServerEndpoint = "https://your-server.com",
+    KeyExchangeMode = KeyExchangeMode.Hybrid
 };
 
-// The system will use hybrid classical+PQ when available
+// Throws LibEmiddleException (UnsupportedConfiguration) if this platform cannot
+// provide ML-KEM and ML-DSA. It never silently falls back to classical.
 using var client = new LibEmiddleClient(options);
 ```
+
+In hybrid mode a 1:1 session key is derived from X25519 **and** ML-KEM-1024 together, the
+prekeys are signed with Ed25519 **and** ML-DSA-87, and keys are derived with HKDF-SHA-512.
+Traffic recorded today stays confidential unless both X25519 and ML-KEM-1024 are broken.
+
+What to know before turning it on:
+
+- **It is opt-in.** The default is `KeyExchangeMode.Classical`, which is unchanged on the wire.
+- **Hybrid clients only talk to hybrid clients.** There is no negotiation and no fallback,
+  so a session cannot be downgraded. Move a deployment to hybrid mode together.
+- **It needs operating system support**: a recent Windows 11 or Windows Server 2025 build,
+  or OpenSSL 3.5 or later.
+- **Compare `X3DHPublicBundle.ComputeIdentityFingerprint()` out of band.** In hybrid mode a
+  peer's identity is two keys; the fingerprint covers both.
+- **It is not complete post-quantum protection.** Group, device and transport signatures are
+  still Ed25519, and the party starting a session is authenticated by X25519 only.
+
+[Cryptographic-Inventory.md](Documentation/Cryptographic-Inventory.md) lists every
+algorithm in use, what remains quantum-vulnerable, and the reasoning behind the design.
 
 ### 📊 Enterprise Monitoring & Diagnostics
 
@@ -561,13 +598,44 @@ authoritative list — treat anything marked **Stub** as unavailable.
 | Session persistence | ✅ Production | Argon2id-derived keys, atomic writes |
 | HTTP / InMemory transport | ✅ Production | |
 | Resilience (retry, circuit breaker, timeout) | ✅ Production | `ResilienceManager` |
-| **Post-quantum crypto** | ⚠️ **Stub** | `PostQuantumCryptoStub` returns random bytes for all Kyber/Dilithium/Falcon operations and its `VerifyAsync` returns `true` for any correctly-sized signature. **Do not use for any security decision.** |
+| Hybrid post-quantum key exchange | ✅ Opt-in | X25519 + ML-KEM-1024, Ed25519 + ML-DSA-87 prekey signatures, HKDF-SHA-512, for 1:1 sessions. Needs OS support for ML-KEM/ML-DSA. Group, device and transport signatures remain Ed25519 — see [Cryptographic-Inventory.md](Documentation/Cryptographic-Inventory.md) |
 | **WebRTC transport** | ⚠️ **Stub** | Echoes sent bytes back as received |
 | **Session backup manager** | ⚠️ **Stub** | Returns hardcoded checksums; writes nothing to disk |
 | **Connection pool** | ⚠️ **Stub** | Returns a connection that echoes sends as receives |
 | **Advanced key rotation scheduling** | ⚠️ **Stub** | `Task.Delay` then a synthetic result; no keys are rotated |
 
-All stubs are targeted for real implementations in v3.0.
+All stubs are targeted for real implementations in a future major release.
+
+---
+
+## ⬆️ Upgrading to 3.0.0
+
+**A 3.0 client and a 2.x client cannot exchange 1:1 messages.** Upgrade both ends of a
+conversation, and all of a user's linked devices, together.
+
+**Wire format — message headers are authenticated.** Every field of a 1:1 message's header is
+now bound to its ciphertext. In 2.x the header was unauthenticated, and one altered message
+could permanently break a session. A 2.x peer is refused with a stated reason: its key bundles
+fail validation and its key exchange messages are ignored with a logged warning. Sessions saved
+by 2.x still load and work once both peers run 3.0; messages in transit during the upgrade
+cannot be read.
+
+**Do not modify an `EncryptedMessage` after encrypting it.** `SessionId`, `SenderDHKey`,
+`SenderMessageNumber`, `PreviousChainLength`, `Timestamp` and `MessageId` are authenticated. If
+your transport or application re-stamps a timestamp or assigns its own message ID, the message
+will be rejected.
+
+**Key bundles — publish once.** `GetPublicKeyBundleAsync()` now returns the client's one current
+bundle, kept across restarts, instead of creating a new one per call. A recipient answers a
+handshake with `ProcessKeyExchangeMessageAsync()`; the initiator produces the message to send
+with the new `CreateKeyExchangeMessage(session)`. See
+[Individual Chat Sessions](#-individual-chat-sessions).
+
+**API.** `PostQuantumAlgorithm` members use the FIPS names (`MlKem1024`, `MlDsa87`, ...).
+`PostQuantumCryptoStub`, `PostQuantumCryptoFactory.CreateWithCustomAlgorithms` and the two
+key-exchange properties on `SecurityPolicyOptions` are removed. `ILibEmiddleClient` gained
+`CreateKeyExchangeMessage`. `SecurityPolicy.MinimumProtocolVersion` defaults to `"3.0"`. The
+full list is in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -672,7 +740,9 @@ We welcome contributions! Please see our [contributing guidelines](CONTRIBUTING.
 2. Create a feature branch
 3. Make your changes
 4. Add tests for new functionality
-5. Submit a pull request
+5. If you changed shipped code, raise the version and add a changelog section
+   (see [VERSIONING.md](VERSIONING.md); CI checks it)
+6. Submit a pull request
 
 ---
 
@@ -688,7 +758,8 @@ The [Documentation/](Documentation/) folder contains comprehensive technical doc
   - Group Chat creation and management
   - Device linking and revocation processes
   - Advanced key rotation workflows
-  - Post-quantum key exchange preparation
+  - Hybrid post-quantum key exchange ([PostQuantum-KeyExchange.md](Documentation/PostQuantum-KeyExchange.md))
+- **Cryptographic Inventory**: Every algorithm in use and its post-quantum status ([Cryptographic-Inventory.md](Documentation/Cryptographic-Inventory.md))
   - Message batching and compression flows
 - **Technical Specifications**: In-depth coverage of cryptographic protocols and security features
 

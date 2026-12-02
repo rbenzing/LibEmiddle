@@ -18,12 +18,24 @@ namespace LibEmiddle.Tests.Unit
         public readonly ICryptoProvider _cryptoProvider;
 
         /// <summary>
+        /// Where this test run keeps everything the library would otherwise store in the
+        /// user's profile. It is unique to the process, so the net8.0 and net10.0 test hosts,
+        /// which run at the same time, do not share a key store.
+        /// </summary>
+        private static readonly string TestStorageRoot = Path.Combine(
+            Path.GetTempPath(), "LibEmiddle.Tests", $"{Environment.ProcessId}-{Guid.NewGuid():N}");
+
+        /// <summary>
         /// Assemblies require initialization before tests can run
         /// </summary>
         [AssemblyInitialize]
         public static void AssemblyInit(TestContext context)
         {
             Trace.TraceInformation("E2EE Test Suite Initialization Started");
+
+            // Before anything touches storage: no test may read or write the real user profile.
+            Directory.CreateDirectory(TestStorageRoot);
+            StoragePaths.RootOverride = TestStorageRoot;
 
             try
             {
@@ -96,7 +108,18 @@ namespace LibEmiddle.Tests.Unit
         [AssemblyCleanup]
         public static void AssemblyCleanup()
         {
-            // Perform any global cleanup
+            try
+            {
+                Directory.Delete(TestStorageRoot, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A file still held open by a background task of a finished test. The directory
+                // is under the system temp folder and is unique to this run, so leaving it
+                // behind affects no later run.
+                Trace.TraceWarning($"Could not remove test storage {TestStorageRoot}: {ex.Message}");
+            }
+
             Trace.TraceInformation("E2EE Test Suite Cleanup Completed");
         }
     }

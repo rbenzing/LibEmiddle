@@ -139,13 +139,13 @@ namespace LibEmiddle.API.Builders
 
         public ISecurityOptionsBuilder EnablePostQuantumFallback()
         {
-            _options.SecurityPolicy.EnablePostQuantumFallback = true;
+            _options.EnablePostQuantumFallback = true;
             return this;
         }
 
         public ISecurityOptionsBuilder UseKeyExchangeMode(KeyExchangeMode mode)
         {
-            _options.SecurityPolicy.KeyExchangeMode = mode;
+            _options.KeyExchangeMode = mode;
             return this;
         }
     }

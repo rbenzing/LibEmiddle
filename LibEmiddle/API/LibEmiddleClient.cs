@@ -25,6 +25,7 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
     private readonly LibEmiddleClientOptions _options;
     private readonly ICryptoProvider _cryptoProvider;
     private readonly KeyPair _identityKeyPair;
+    private readonly X3DHProtocol _x3dhProtocol;
     private readonly SessionManager _sessionManager;
     private readonly DeviceManager _deviceManager;
     private readonly IMailboxTransport _transport;
@@ -87,14 +88,15 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
             // Create key manager
             _keyManager = new KeyManager(_cryptoProvider);
 
-            // Create protocols
-            var x3dhProtocol = new X3DHProtocol(_cryptoProvider);
+            // Create protocols. The handshake policy is resolved first so that a key exchange
+            // mode the client cannot honour stops construction instead of being ignored.
+            _x3dhProtocol = new X3DHProtocol(_cryptoProvider, CreateHandshakePolicy());
             var doubleRatchetProtocol = new DoubleRatchetProtocol();
 
             // Create session manager
             _sessionManager = new SessionManager(
                 _cryptoProvider,
-                x3dhProtocol,
+                _x3dhProtocol,
                 doubleRatchetProtocol,
                 _identityKeyPair,
                 _options.SessionStoragePath);
@@ -120,7 +122,8 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
             // Initialize diagnostics system - lazy initialization
             _diagnostics = new Lazy<ILibEmiddleDiagnostics?>(() =>
             {
-                var diagnosticsImpl = new LibEmiddleDiagnostics();
+                Uri.TryCreate(_options.ServerEndpoint, UriKind.Absolute, out Uri? serverEndpoint);
+                var diagnosticsImpl = new LibEmiddleDiagnostics(_options.KeyExchangeMode, serverEndpoint);
 
                 // Record client initialization event
                 diagnosticsImpl.RecordEvent(Domain.Diagnostics.DiagnosticEvent.OperationCompleted(

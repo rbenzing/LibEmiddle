@@ -106,47 +106,28 @@ namespace LibEmiddle.Tests.Unit
         }
 
         // ---------------------------------------------------------------------------
-        // 3. PostQuantumCryptoStub is the only intended-public stub — verify it
-        //    is NOT registered as the default IPostQuantumCrypto in production.
+        // 3. Post-quantum cryptography has no stub. The placeholder that returned random
+        //    bytes and accepted any signature is gone and must not come back: a caller
+        //    either gets real ML-KEM / ML-DSA or an exception.
         // ---------------------------------------------------------------------------
 
         [TestMethod]
-        public void PostQuantumCryptoStub_IsPublic_ButNotUsedByDefault()
+        public void PostQuantumCrypto_HasNoStubImplementation()
         {
-            // PostQuantumCryptoStub is public by design (it's the test/fallback implementation)
-            // but must never silently back a production service without the caller knowing.
             var stubType = _libAssembly.GetType("LibEmiddle.Crypto.PostQuantum.PostQuantumCryptoStub",
                 throwOnError: false);
+            Assert.IsNull(stubType, "PostQuantumCryptoStub must not exist.");
 
-            Assert.IsNotNull(stubType, "PostQuantumCryptoStub must exist");
-            Assert.IsTrue(stubType.IsPublic, "PostQuantumCryptoStub is intentionally public");
+            var postQuantumInterface = typeof(LibEmiddle.Abstractions.IPostQuantumCrypto);
+            var implementations = _libAssembly.GetTypes()
+                .Where(t => t.IsClass && !t.IsAbstract && postQuantumInterface.IsAssignableFrom(t))
+                .Select(t => t.Name)
+                .ToList();
 
-            // Verify it self-identifies as a stub via IsStub in RunSelfTestAsync Metadata
-            var selfTestMethod = stubType.GetMethod("RunSelfTestAsync");
-            Assert.IsNotNull(selfTestMethod, "PostQuantumCryptoStub must implement RunSelfTestAsync()");
-
-            // Instantiate with a valid algorithm enum value — look it up from the loaded assembly
-            // to avoid type-identity mismatch across assembly references
-            var ctor = stubType.GetConstructors().FirstOrDefault();
-            Assert.IsNotNull(ctor, "PostQuantumCryptoStub must have a public constructor");
-            var algorithmParam = ctor.GetParameters()[0];
-            var kyber512Val = Enum.ToObject(algorithmParam.ParameterType, 0); // Kyber512 = 0
-            var instance = Activator.CreateInstance(stubType, kyber512Val, null);
-            Assert.IsNotNull(instance, "PostQuantumCryptoStub must be instantiable");
-
-            var task = (System.Threading.Tasks.Task)selfTestMethod.Invoke(instance, null);
-            task.GetAwaiter().GetResult();
-            var resultProp = task.GetType().GetProperty("Result");
-            var capResult = resultProp?.GetValue(task);
-            Assert.IsNotNull(capResult, "RunSelfTestAsync() must return a non-null result");
-
-            var metadataProp = capResult.GetType().GetProperty("Metadata");
-            Assert.IsNotNull(metadataProp, "Test result must have a Metadata property");
-
-            var metadata = metadataProp.GetValue(capResult) as System.Collections.Generic.Dictionary<string, object>;
-            Assert.IsNotNull(metadata, "Metadata must be a Dictionary<string,object>");
-            Assert.IsTrue(metadata.ContainsKey("IsStub"), "PostQuantumCryptoStub must set Metadata[\"IsStub\"]");
-            Assert.IsTrue(metadata["IsStub"] is bool b && b, "PostQuantumCryptoStub must set Metadata[\"IsStub\"] = true");
+            CollectionAssert.AreEqual(
+                new[] { "PlatformPostQuantumCrypto" },
+                implementations,
+                "The only IPostQuantumCrypto implementation must be the one backed by the platform's ML-KEM / ML-DSA.");
         }
     }
 }

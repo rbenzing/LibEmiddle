@@ -162,6 +162,16 @@ public sealed partial class LibEmiddleClient
         }
     }
 
+    /// <inheritdoc/>
+    public MailboxMessage CreateKeyExchangeMessage(IChatSession session)
+    {
+        ThrowIfDisposed();
+        EnsureInitialized();
+        ArgumentNullException.ThrowIfNull(session);
+
+        return _sessionManager.CreateKeyExchangeMessage(session);
+    }
+
     /// <summary>
     /// Processes an incoming key exchange message to establish a chat session.
     /// </summary>
@@ -178,8 +188,15 @@ public sealed partial class LibEmiddleClient
 
         try
         {
-            // Create a local key bundle for the exchange
-            var keyBundle = await CreateLocalKeyBundleAsync();
+            // The handshake was made against prekeys this client published, so it can only be
+            // answered with the private half of those same prekeys.
+            var keyBundle = await _sessionManager.GetLocalKeyBundleAsync();
+            if (keyBundle == null)
+            {
+                LoggingManager.LogWarning(nameof(LibEmiddleClient),
+                    "Received a key exchange message, but this client has not published a key bundle.");
+                return null;
+            }
 
             var session = await _sessionManager.ProcessKeyExchangeMessageAsync(
                 mailboxMessage, keyBundle, options);
