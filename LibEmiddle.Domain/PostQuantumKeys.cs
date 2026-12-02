@@ -48,12 +48,12 @@ namespace LibEmiddle.Domain
         /// </summary>
         public int SecurityLevel => Algorithm switch
         {
-            PostQuantumAlgorithm.Kyber512 => 128,
-            PostQuantumAlgorithm.Kyber768 => 192,
-            PostQuantumAlgorithm.Kyber1024 => 256,
-            PostQuantumAlgorithm.Dilithium2 => 128,
-            PostQuantumAlgorithm.Dilithium3 => 192,
-            PostQuantumAlgorithm.Dilithium5 => 256,
+            PostQuantumAlgorithm.MlKem512 => 128,
+            PostQuantumAlgorithm.MlKem768 => 192,
+            PostQuantumAlgorithm.MlKem1024 => 256,
+            PostQuantumAlgorithm.MlDsa44 => 128,
+            PostQuantumAlgorithm.MlDsa65 => 192,
+            PostQuantumAlgorithm.MlDsa87 => 256,
             PostQuantumAlgorithm.Falcon512 => 128,
             PostQuantumAlgorithm.Falcon1024 => 256,
             PostQuantumAlgorithm.SPHINCS_SHA256_128f => 128,

@@ -18,20 +18,25 @@ Every code path in this library falls into one of four AST branch classes. An ag
 - `LibEmiddle/Protocol/DoubleRatchetProtocol.cs` — renamed to sync `Encrypt`/`Decrypt`; all `(null, null)` failure paths replaced with typed `LibEmiddleException(LibEmiddleErrorCode.*)`
 - `LibEmiddle/Infrastructure/ResilienceManager.cs` — real implementation: exponential backoff retry, Closed/HalfOpen/Open circuit breaker, per-call timeout via linked `CancellationTokenSource`, lock-free `Interlocked` stats
 
-**Class C — Stub: interface only, zero implementation** (deferred to v3.0 — do not ship)
+**Class C — Stub: interface only, zero implementation** (deferred to the next major release — do not ship)
 These files compile and pass the interface contract but perform no real work. They are wired into the DI builder and will silently succeed in production:
 
-| File | What the stub does instead of real work | v3.0 target |
+| File | What the stub does instead of real work | Target |
 |------|----------------------------------------|-------------|
-| `Infrastructure/AdvancedKeyRotationManagerStub.cs` | Sleeps with `Task.Delay`, returns fake `KeyRotationResult`; no keys are ever rotated | v3.0 |
-| `Infrastructure/ConnectionPoolStub.cs` | Returns a `PooledConnectionStub` that echoes sends back as receives; `#pragma warning disable 67` suppresses unused event warnings | v3.0 |
-| `Infrastructure/SessionBackupManagerStub.cs` | Creates `BackupInfo` objects with hardcoded `"stub-checksum-*"` and simulated file sizes; nothing is written to disk | v3.0 |
-| `Infrastructure/WebRTCTransportStub.cs` | Echoes sent bytes back as received bytes; `Random` (non-cryptographic) used for stats simulation | v3.0 |
-| `Crypto/PostQuantum/PostQuantumCryptoStub.cs` | `GenerateRandomBytes` used as placeholder for all Kyber/Dilithium/Falcon operations; `VerifyAsync` returns `true` for any non-empty signature | v3.0 |
+| `Infrastructure/AdvancedKeyRotationManagerStub.cs` | Sleeps with `Task.Delay`, returns fake `KeyRotationResult`; no keys are ever rotated | next major |
+| `Infrastructure/ConnectionPoolStub.cs` | Returns a `PooledConnectionStub` that echoes sends back as receives; `#pragma warning disable 67` suppresses unused event warnings | next major |
+| `Infrastructure/SessionBackupManagerStub.cs` | Creates `BackupInfo` objects with hardcoded `"stub-checksum-*"` and simulated file sizes; nothing is written to disk | next major |
+| `Infrastructure/WebRTCTransportStub.cs` | Echoes sent bytes back as received bytes; `Random` (non-cryptographic) used for stats simulation | next major |
 
-**Class D — Dead API surface** (deferred to v3.0)
-- `PostQuantumOptions` — stored, validated, stub instantiated; no actual PQ crypto path exists
+**Class D — Dead API surface** (deferred to the next major release)
+- `PostQuantumOptions` — only meaningful to `PostQuantumCryptoFactory`. For sessions the hybrid suite is fixed at ML-KEM-1024 / ML-DSA-87, and the client refuses to start if these options ask for anything else
+- `IPostQuantumOptionsBuilder` / `PostQuantumOptionsBuilder` — not reachable from any builder method, and its methods do nothing
+- `KeyExchangeMode.PostQuantum` and `EnablePostQuantumFallback` — not implemented; the client refuses to start with either
 - `BatchingOptions.IsValid()` — checked at construction, not enforced at encryption time
+
+### Post-quantum status
+
+`KeyExchangeMode.Hybrid` is real: X25519 + ML-KEM-1024 key agreement, Ed25519 + ML-DSA-87 prekey signatures and HKDF-SHA-512 for 1:1 sessions (`Protocol/X3DHProtocol.cs`, `Protocol/RatchetKdf.cs`, `Crypto/PostQuantum/`). What is still quantum-vulnerable, in the order to fix it, is listed in `Documentation/Cryptographic-Inventory.md`. Keep that file current when any algorithm changes.
 
 ---
 
@@ -43,10 +48,10 @@ These files compile and pass the interface contract but perform no real work. Th
 4. ✅ **ResilienceManagerStub replaced** — `ResilienceManager` (real) implements full retry/circuit-breaker/timeout; stub deleted
 5. ✅ **CLAUDE.md violations** — Array.Clear → SecureClear, SequenceEqual on secrets → sodium_memcmp, lock() in async → SemaphoreSlim, swallowed exceptions → logged warnings, Task.FromResult no-ops removed, unsafe blocks outside permitted files removed
 
-### v3.0 backlog (Class C stubs → real implementations)
+### Next major release backlog (Class C stubs → real implementations)
 
 - WebRTC transport (real ICE/STUN/TURN, DataChannel framing)
-- Post-quantum crypto (Kyber, Dilithium, Falcon via liboqs or similar)
+- Post-quantum: the remaining gaps in `Documentation/Cryptographic-Inventory.md` (ML-DSA-87 signatures for group, device and transport messages; initiator authentication; a post-quantum ratchet; one-time ML-KEM prekeys)
 - Session backup manager (real encrypted backup/restore, checksum verification)
 - Connection pool (real pooling with health checks, eviction policy)
 - Advanced key rotation manager (real rotation schedules, key ceremony support)

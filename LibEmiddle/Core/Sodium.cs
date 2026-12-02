@@ -973,6 +973,129 @@ public sealed partial class Sodium
 
     #endregion
 
+    #region HKDF-SHA-512
+
+    /// <summary>
+    /// Size in bytes of an HKDF-SHA-512 pseudorandom key (PRK).
+    /// </summary>
+    public const int HkdfSha512PrkBytes = 64;
+
+    [LibraryImport(LibraryName, EntryPoint = "crypto_kdf_hkdf_sha512_extract")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int crypto_kdf_hkdf_sha512_extract(Span<byte> prk,
+        ReadOnlySpan<byte> salt,
+        nuint saltLength,
+        ReadOnlySpan<byte> ikm,
+        nuint ikmLength);
+
+    [LibraryImport(LibraryName, EntryPoint = "crypto_kdf_hkdf_sha512_expand")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int crypto_kdf_hkdf_sha512_expand(Span<byte> output,
+        nuint outputLength,
+        ReadOnlySpan<byte> info,
+        nuint infoLength,
+        ReadOnlySpan<byte> prk);
+
+    /// <summary>
+    /// HKDF-SHA-512 extract step (RFC 5869). An empty salt is equivalent to the RFC's
+    /// default salt of 64 zero bytes.
+    /// </summary>
+    /// <param name="salt">Optional salt; may be empty.</param>
+    /// <param name="inputKeyMaterial">Input keying material; must not be empty.</param>
+    /// <returns>The 64-byte pseudorandom key. The caller owns it and must clear it.</returns>
+    /// <exception cref="ArgumentException">If <paramref name="inputKeyMaterial"/> is empty.</exception>
+    public static byte[] HkdfSha512Extract(ReadOnlySpan<byte> salt, ReadOnlySpan<byte> inputKeyMaterial)
+    {
+        if (inputKeyMaterial.IsEmpty)
+            throw new ArgumentException("Input key material must not be empty.", nameof(inputKeyMaterial));
+
+        Initialize();
+
+        byte[] prk = new byte[HkdfSha512PrkBytes];
+
+        try
+        {
+            int result = crypto_kdf_hkdf_sha512_extract(
+                prk, salt, (nuint)salt.Length, inputKeyMaterial, (nuint)inputKeyMaterial.Length);
+
+            if (result != 0)
+                throw new CryptographicException("HKDF-SHA-512 extract failed.");
+
+            return prk;
+        }
+        catch
+        {
+            SecureMemory.SecureClear(prk);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// HKDF-SHA-512 expand step (RFC 5869).
+    /// </summary>
+    /// <param name="prk">The 64-byte pseudorandom key from <see cref="HkdfSha512Extract"/>.</param>
+    /// <param name="info">Context and application information; may be empty.</param>
+    /// <param name="outputLength">Number of bytes to derive (1 to 64).</param>
+    /// <returns>The derived key. The caller owns it and must clear it.</returns>
+    /// <exception cref="ArgumentException">If <paramref name="prk"/> is not 64 bytes.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">If <paramref name="outputLength"/> is out of range.</exception>
+    public static byte[] HkdfSha512Expand(ReadOnlySpan<byte> prk, ReadOnlySpan<byte> info, int outputLength = 32)
+    {
+        // The native function reads exactly 64 bytes of PRK, so a shorter buffer must never reach it.
+        if (prk.Length != HkdfSha512PrkBytes)
+            throw new ArgumentException($"PRK must be {HkdfSha512PrkBytes} bytes.", nameof(prk));
+        if (outputLength <= 0 || outputLength > 64)
+            throw new ArgumentOutOfRangeException(nameof(outputLength),
+                "Output length must be between 1 and 64 bytes.");
+
+        Initialize();
+
+        byte[] output = new byte[outputLength];
+
+        try
+        {
+            int result = crypto_kdf_hkdf_sha512_expand(
+                output, (nuint)output.Length, info, (nuint)info.Length, prk);
+
+            if (result != 0)
+                throw new CryptographicException("HKDF-SHA-512 expand failed.");
+
+            return output;
+        }
+        catch
+        {
+            SecureMemory.SecureClear(output);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Derives a key with HKDF-SHA-512 (extract then expand, RFC 5869).
+    /// </summary>
+    /// <param name="inputKeyMaterial">Input keying material; must not be empty.</param>
+    /// <param name="salt">Optional salt; may be empty.</param>
+    /// <param name="info">Context and application information; may be empty.</param>
+    /// <param name="outputLength">Number of bytes to derive (1 to 64).</param>
+    /// <returns>The derived key. The caller owns it and must clear it.</returns>
+    public static byte[] HkdfSha512Derive(ReadOnlySpan<byte> inputKeyMaterial,
+        ReadOnlySpan<byte> salt = default,
+        ReadOnlySpan<byte> info = default,
+        int outputLength = 32)
+    {
+        byte[] prk = HkdfSha512Extract(salt, inputKeyMaterial);
+
+        try
+        {
+            return HkdfSha512Expand(prk, info, outputLength);
+        }
+        finally
+        {
+            SecureMemory.SecureClear(prk);
+        }
+    }
+
+    #endregion
+
     #region Signing & Verifying PreKeys
 
     /// <summary>
@@ -1328,6 +1451,27 @@ public sealed partial class Sodium
     private static partial int crypto_sign_ed25519_sk_to_pk(
         Span<byte> ed25519PublicKey,
         ReadOnlySpan<byte> signedKey);
+
+    /// <summary>
+    /// Returns the Ed25519 public key that belongs to an Ed25519 private key.
+    /// </summary>
+    /// <param name="ed25519PrivateKey">The 64-byte Ed25519 private key.</param>
+    /// <returns>The 32-byte Ed25519 public key.</returns>
+    /// <exception cref="ArgumentException">If the private key is not 64 bytes.</exception>
+    /// <exception cref="CryptographicException">If libsodium cannot extract the public key.</exception>
+    public static byte[] GetEd25519PublicKey(ReadOnlySpan<byte> ed25519PrivateKey)
+    {
+        if (ed25519PrivateKey.Length != Constants.ED25519_PRIVATE_KEY_SIZE)
+            throw new ArgumentException($"Ed25519 private key must be {Constants.ED25519_PRIVATE_KEY_SIZE} bytes.", nameof(ed25519PrivateKey));
+
+        Initialize();
+
+        byte[] publicKey = new byte[Constants.ED25519_PUBLIC_KEY_SIZE];
+        if (crypto_sign_ed25519_sk_to_pk(publicKey, ed25519PrivateKey) != 0)
+            throw new CryptographicException("Failed to extract Ed25519 public key from private key.");
+
+        return publicKey;
+    }
 
     public static byte[] ConvertEd25519PrivateKeyToX25519PublicKey(ReadOnlySpan<byte> signedKey)
     {

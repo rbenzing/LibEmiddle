@@ -55,10 +55,7 @@ namespace LibEmiddle.KeyManagement
         /// </param>
         public OPKManager(string? storagePath = null)
         {
-            string basePath = storagePath ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LibEmiddle",
-                "Keys");
+            string basePath = storagePath ?? StoragePaths.Keys;
 
             Directory.CreateDirectory(basePath);
             _storageFilePath = Path.Combine(basePath, STORAGE_FILE_NAME);

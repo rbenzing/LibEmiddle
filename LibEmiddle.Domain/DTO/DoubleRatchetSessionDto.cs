@@ -13,6 +13,12 @@ namespace LibEmiddle.Domain
         public string SessionId { get; set; } = string.Empty;
 
         /// <summary>
+        /// Gets or sets the cipher suite of the session. Absent in sessions persisted before
+        /// this field existed, which deserialize as <see cref="Enums.CipherSuite.Classical"/>.
+        /// </summary>
+        public Enums.CipherSuite CipherSuite { get; set; } = Enums.CipherSuite.Classical;
+
+        /// <summary>
         /// Gets or sets the Base64-encoded root key of the Double Ratchet protocol.
         /// </summary>
         public string RootKey { get; set; } = string.Empty;
@@ -51,6 +57,13 @@ namespace LibEmiddle.Domain
         /// Gets or sets the receiver message number.
         /// </summary>
         public uint ReceiveMessageNumber { get; set; }
+
+        /// <summary>
+        /// Gets or sets the number of messages sent in the previous sending chain (the Double
+        /// Ratchet header's <c>PN</c>). Absent in state written before this field existed,
+        /// which reads as 0.
+        /// </summary>
+        public uint PreviousSendChainLength { get; set; }
 
         /// <summary>
         /// Gets or sets the dictionary of sent message keys.

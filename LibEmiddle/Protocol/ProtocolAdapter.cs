@@ -17,6 +17,12 @@ namespace LibEmiddle.Protocol
     /// </remarks>
     public class ProtocolAdapter
     {
+        // Key exchange message metadata keys for the cipher suite and its fields.
+        private const string CipherSuiteKey = "CipherSuite";
+        private const string PostQuantumPreKeyIdKey = "PostQuantumPreKeyId";
+        private const string PostQuantumCiphertextKey = "PostQuantumCiphertext";
+        private const string ProtocolVersionKey = "ProtocolVersion";
+
         private readonly IX3DHProtocol _x3dhProtocol;
         private readonly IDoubleRatchetProtocol _doubleRatchetProtocol;
         private readonly ICryptoProvider _cryptoProvider;
@@ -43,12 +49,16 @@ namespace LibEmiddle.Protocol
         /// </summary>
         /// <param name="recipientBundle">The recipient's X3DH key bundle.</param>
         /// <param name="senderIdentityKeyPair">The sender's identity key pair.</param>
-        /// <param name="sessionId">Unique identifier for this session.</param>
+        /// <param name="sessionId">
+        /// Identifier for this session. Leave null to have it derived from the handshake, which
+        /// is the only way both parties arrive at the same identifier without agreeing on one
+        /// out of band.
+        /// </param>
         /// <returns>A tuple containing the DoubleRatchet session and the X3DH message data to send.</returns>
         public async Task<(DoubleRatchetSession Session, InitialMessageData MessageData)> PrepareSenderSessionAsync(
             X3DHPublicBundle recipientBundle,
             KeyPair senderIdentityKeyPair,
-            string sessionId)
+            string? sessionId = null)
         {
             try
             {
@@ -56,7 +66,8 @@ namespace LibEmiddle.Protocol
 
                 // Validate inputs
                 ArgumentNullException.ThrowIfNull(recipientBundle, nameof(recipientBundle));
-                ArgumentException.ThrowIfNullOrEmpty(sessionId, nameof(sessionId));
+                if (sessionId is { Length: 0 })
+                    throw new ArgumentException("Session ID cannot be empty.", nameof(sessionId));
 
                 // Validate the bundle
                 if (!await _x3dhProtocol.ValidateKeyBundleAsync(recipientBundle))
@@ -80,12 +91,22 @@ namespace LibEmiddle.Protocol
                     throw new InvalidOperationException("X3DH key agreement failed or produced invalid shared key");
                 }
 
+                sessionId ??= HandshakeSessionId.Derive(x3dhResult.MessageDataToSend, recipientBundle.IdentityKey);
+
                 // Step 2: Initialize Double Ratchet with the shared key from X3DH
                 // UPDATED: This now uses our Signal-compliant initialization that calls DeriveInitialSessionKeys()
-                var session = _doubleRatchetProtocol.InitializeSessionAsSender(
-                    x3dhResult.SharedKey,
-                    recipientBundle.SignedPreKey, // Use recipient's signed prekey as their initial ratchet key
-                    sessionId);
+                // The session inherits the suite the handshake ran with; it selects the ratchet's KDFs.
+                CipherSuite suite = x3dhResult.MessageDataToSend.CipherSuite;
+                var session = suite == CipherSuite.Classical
+                    ? _doubleRatchetProtocol.InitializeSessionAsSender(
+                        x3dhResult.SharedKey,
+                        recipientBundle.SignedPreKey, // Use recipient's signed prekey as their initial ratchet key
+                        sessionId)
+                    : _doubleRatchetProtocol.InitializeSessionAsSender(
+                        x3dhResult.SharedKey,
+                        recipientBundle.SignedPreKey,
+                        sessionId,
+                        suite);
 
                 LoggingManager.LogInformation(nameof(ProtocolAdapter),
                     $"Successfully prepared Signal-compliant sender session {sessionId}");
@@ -106,12 +127,15 @@ namespace LibEmiddle.Protocol
         /// </summary>
         /// <param name="initialMessage">The initial message from the sender containing X3DH data.</param>
         /// <param name="receiverKeyBundle">The receiver's complete X3DH key bundle.</param>
-        /// <param name="sessionId">Unique identifier for this session.</param>
+        /// <param name="sessionId">
+        /// Identifier for this session. Leave null to have it derived from the handshake, which
+        /// gives the same identifier the sender derived.
+        /// </param>
         /// <returns>The initialized DoubleRatchet session.</returns>
         public async Task<DoubleRatchetSession> PrepareReceiverSessionAsync(
             InitialMessageData initialMessage,
             X3DHKeyBundle receiverKeyBundle,
-            string sessionId)
+            string? sessionId = null)
         {
             try
             {
@@ -120,12 +144,15 @@ namespace LibEmiddle.Protocol
                 // Validate inputs
                 ArgumentNullException.ThrowIfNull(initialMessage, nameof(initialMessage));
                 ArgumentNullException.ThrowIfNull(receiverKeyBundle, nameof(receiverKeyBundle));
-                ArgumentException.ThrowIfNullOrEmpty(sessionId, nameof(sessionId));
+                if (sessionId is { Length: 0 })
+                    throw new ArgumentException("Session ID cannot be empty.", nameof(sessionId));
 
                 if (!initialMessage.IsValid())
                 {
                     throw new ArgumentException("Invalid initial message data", nameof(initialMessage));
                 }
+
+                sessionId ??= HandshakeSessionId.Derive(initialMessage, receiverKeyBundle.IdentityKey);
 
                 // Step 1: Process X3DH initial message to derive shared key
                 byte[] sharedKey = await _x3dhProtocol.EstablishSessionAsReceiverAsync(
@@ -154,11 +181,20 @@ namespace LibEmiddle.Protocol
 
                 // Step 3: Initialize Double Ratchet with the shared key from X3DH
                 // UPDATED: This now uses our Signal-compliant initialization that calls DeriveInitialSessionKeys()
-                var session = _doubleRatchetProtocol.InitializeSessionAsReceiver(
-                    sharedKey,
-                    signedPreKeyPair, // Use the signed prekey pair to match Alice's expectation
-                    initialMessage.SenderEphemeralKeyPublic, // Sender's ephemeral key from X3DH
-                    sessionId);
+                // The session inherits the suite the handshake ran with; it selects the ratchet's KDFs.
+                CipherSuite suite = initialMessage.CipherSuite;
+                var session = suite == CipherSuite.Classical
+                    ? _doubleRatchetProtocol.InitializeSessionAsReceiver(
+                        sharedKey,
+                        signedPreKeyPair, // Use the signed prekey pair to match Alice's expectation
+                        initialMessage.SenderEphemeralKeyPublic, // Sender's ephemeral key from X3DH
+                        sessionId)
+                    : _doubleRatchetProtocol.InitializeSessionAsReceiver(
+                        sharedKey,
+                        signedPreKeyPair,
+                        initialMessage.SenderEphemeralKeyPublic,
+                        sessionId,
+                        suite);
 
                 LoggingManager.LogInformation(nameof(ProtocolAdapter),
                     $"Successfully prepared Signal-compliant receiver session {sessionId}");
@@ -190,11 +226,10 @@ namespace LibEmiddle.Protocol
             KeyPair senderIdentityKeyPair,
             ChatSessionOptions? options = null)
         {
-            string sessionId = Guid.NewGuid().ToString();
-
-            // Prepare the session using our Signal-compliant protocols
+            // Prepare the session using our Signal-compliant protocols. The session ID is
+            // derived from the handshake so that the receiver arrives at the same one.
             var (doubleRatchetSession, initialMessageData) = await PrepareSenderSessionAsync(
-                recipientBundle, senderIdentityKeyPair, sessionId);
+                recipientBundle, senderIdentityKeyPair);
 
             // Create ChatSession with the initialized Double Ratchet session
             var chatSession = new ChatSession(
@@ -207,7 +242,7 @@ namespace LibEmiddle.Protocol
             chatSession.SetInitialMessageData(initialMessageData);
 
             LoggingManager.LogInformation(nameof(ProtocolAdapter),
-                $"Created sender chat session {sessionId}");
+                $"Created sender chat session {chatSession.SessionId}");
 
             return chatSession;
         }
@@ -225,11 +260,10 @@ namespace LibEmiddle.Protocol
             X3DHKeyBundle receiverKeyBundle,
             ChatSessionOptions? options = null)
         {
-            string sessionId = Guid.NewGuid().ToString();
-
-            // Prepare the session using our Signal-compliant protocols
+            // Prepare the session using our Signal-compliant protocols. The session ID is
+            // derived from the handshake, giving the one the sender uses.
             var doubleRatchetSession = await PrepareReceiverSessionAsync(
-                initialMessage, receiverKeyBundle, sessionId);
+                initialMessage, receiverKeyBundle);
 
             // Create ChatSession with the initialized Double Ratchet session
             var chatSession = new ChatSession(
@@ -239,7 +273,7 @@ namespace LibEmiddle.Protocol
                 _doubleRatchetProtocol);
 
             LoggingManager.LogInformation(nameof(ProtocolAdapter),
-                $"Created receiver chat session {sessionId}");
+                $"Created receiver chat session {chatSession.SessionId}");
 
             return chatSession;
         }
@@ -280,6 +314,19 @@ namespace LibEmiddle.Protocol
                     return null;
                 }
 
+                // A sender on another protocol version derives and authenticates its messages
+                // differently. Its handshake is refused here, with the reason, instead of
+                // being accepted and then failing as a stream of undecryptable messages.
+                mailboxMessage.Metadata.TryGetValue(ProtocolVersionKey, out var senderVersion);
+                if (!ProtocolVersion.TryParse(senderVersion, out int senderMajor, out int senderMinor) ||
+                    !ProtocolVersion.IsCompatible(senderMajor, senderMinor))
+                {
+                    LoggingManager.LogWarning(nameof(ProtocolAdapter),
+                        $"Refused a key exchange message for protocol version '{senderVersion ?? "(none)"}': " +
+                        $"this library speaks {ProtocolVersion.FULL_VERSION}");
+                    return null;
+                }
+
                 byte[] senderIdentityKey = Convert.FromBase64String(senderIdKeyBase64);
                 byte[] senderEphemeralKey = Convert.FromBase64String(senderEphKeyBase64);
 
@@ -316,7 +363,42 @@ namespace LibEmiddle.Protocol
                     signedPreKeyId,
                     oneTimePreKeyId);
 
-                // Final validation
+                // Cipher suite and its fields. An absent suite means the classical suite.
+                // Anything unparseable is rejected rather than defaulted: a hybrid handshake must
+                // never be read as a classical one.
+                if (mailboxMessage.Metadata.TryGetValue(CipherSuiteKey, out var cipherSuiteStr))
+                {
+                    if (!byte.TryParse(cipherSuiteStr, System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture, out byte suiteValue) ||
+                        !Enum.IsDefined((CipherSuite)suiteValue))
+                    {
+                        LoggingManager.LogWarning(nameof(ProtocolAdapter),
+                            "Unknown cipher suite in key exchange message");
+                        return null;
+                    }
+
+                    initialMessage.CipherSuite = (CipherSuite)suiteValue;
+                }
+
+                if (mailboxMessage.Metadata.TryGetValue(PostQuantumPreKeyIdKey, out var postQuantumPreKeyIdStr))
+                {
+                    if (!uint.TryParse(postQuantumPreKeyIdStr, System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture, out uint postQuantumPreKeyId))
+                    {
+                        LoggingManager.LogWarning(nameof(ProtocolAdapter),
+                            "Invalid ML-KEM prekey ID in key exchange message");
+                        return null;
+                    }
+
+                    initialMessage.RecipientPostQuantumPreKeyId = postQuantumPreKeyId;
+                }
+
+                if (mailboxMessage.Metadata.TryGetValue(PostQuantumCiphertextKey, out var postQuantumCiphertextBase64))
+                {
+                    initialMessage.PostQuantumCiphertext = Convert.FromBase64String(postQuantumCiphertextBase64);
+                }
+
+                // Final validation (also checks the suite's fields are all present or all absent)
                 if (!initialMessage.IsValid())
                 {
                     LoggingManager.LogWarning(nameof(ProtocolAdapter),
@@ -369,7 +451,7 @@ namespace LibEmiddle.Protocol
                         ["SenderIdentityKey"] = Convert.ToBase64String(initialMessageData.SenderIdentityKeyPublic),
                         ["SenderEphemeralKey"] = Convert.ToBase64String(initialMessageData.SenderEphemeralKeyPublic),
                         ["SignedPreKeyId"] = initialMessageData.RecipientSignedPreKeyId.ToString(),
-                        ["ProtocolVersion"] = ProtocolVersion.FULL_VERSION // Add version for compatibility
+                        [ProtocolVersionKey] = ProtocolVersion.FULL_VERSION
                     }
                 };
 
@@ -377,6 +459,15 @@ namespace LibEmiddle.Protocol
                 if (initialMessageData.RecipientOneTimePreKeyId.HasValue)
                 {
                     message.Metadata["OneTimePreKeyId"] = initialMessageData.RecipientOneTimePreKeyId.Value.ToString();
+                }
+
+                // Suite fields are written only for non-classical suites.
+                if (initialMessageData.CipherSuite != CipherSuite.Classical)
+                {
+                    var invariant = System.Globalization.CultureInfo.InvariantCulture;
+                    message.Metadata[CipherSuiteKey] = ((byte)initialMessageData.CipherSuite).ToString(invariant);
+                    message.Metadata[PostQuantumPreKeyIdKey] = initialMessageData.RecipientPostQuantumPreKeyId!.Value.ToString(invariant);
+                    message.Metadata[PostQuantumCiphertextKey] = Convert.ToBase64String(initialMessageData.PostQuantumCiphertext!);
                 }
 
                 return message;

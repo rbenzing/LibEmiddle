@@ -78,13 +78,15 @@ namespace LibEmiddle.Tests.Unit
         }
 
         /// <summary>
-        /// Adds required security fields to an encrypted message
+        /// Checks the security fields the protocol puts in a message's header. They are
+        /// authenticated together with the ciphertext, so a test must not rewrite them:
+        /// doing so is indistinguishable from tampering and the message would be rejected.
         /// </summary>
-        private void AddSecurityFields(EncryptedMessage message, string sessionId)
+        private static void AssertSecurityFields(EncryptedMessage message, string sessionId)
         {
-            message.MessageId = Guid.NewGuid().ToString();
-            message.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            message.SessionId = sessionId;
+            Assert.IsFalse(string.IsNullOrEmpty(message.MessageId), "The protocol must give every message an ID.");
+            Assert.IsTrue(message.Timestamp > 0, "The protocol must timestamp every message.");
+            Assert.AreEqual(sessionId, message.SessionId);
         }
 
         #endregion
@@ -146,7 +148,7 @@ namespace LibEmiddle.Tests.Unit
                 var (updatedSession, encrypted) = _doubleRatchetProtocol.Encrypt(
                     currentSession, message);
 
-                AddSecurityFields(encrypted, sessionId);
+                AssertSecurityFields(encrypted, sessionId);
                 encryptedMessages.Add(encrypted);
                 currentSession = updatedSession;
             }
@@ -328,7 +330,7 @@ namespace LibEmiddle.Tests.Unit
             // Alice sends a valid message
             string validMessage = "This is a valid message";
             var (aliceSession1, validEncrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, validMessage);
-            AddSecurityFields(validEncrypted, sessionId);
+            AssertSecurityFields(validEncrypted, sessionId);
 
             // First, decrypt the valid message to establish the session properly
             var (bobSession1, decryptedMessage) = _doubleRatchetProtocol.Decrypt(bobSession, validEncrypted);
@@ -338,7 +340,7 @@ namespace LibEmiddle.Tests.Unit
             // Now create a second valid message
             string secondMessage = "This is the second valid message";
             var (aliceSession2, secondEncrypted) = _doubleRatchetProtocol.Encrypt(aliceSession1, secondMessage);
-            AddSecurityFields(secondEncrypted, sessionId);
+            AssertSecurityFields(secondEncrypted, sessionId);
 
             // Create an invalid message by corrupting the second message
             var invalidEncrypted = new EncryptedMessage

@@ -59,6 +59,36 @@ namespace LibEmiddle.Domain
         public const int ED25519_SIGNATURE_SIZE = 64;
 
         /// <summary>
+        /// Size of an ML-KEM-1024 (FIPS 203) encapsulation (public) key (1568 bytes)
+        /// </summary>
+        public const int ML_KEM_1024_PUBLIC_KEY_SIZE = 1568;
+
+        /// <summary>
+        /// Size of an ML-KEM-1024 (FIPS 203) private key in seed form, d || z (64 bytes)
+        /// </summary>
+        public const int ML_KEM_1024_PRIVATE_SEED_SIZE = 64;
+
+        /// <summary>
+        /// Size of an ML-KEM-1024 (FIPS 203) ciphertext (1568 bytes)
+        /// </summary>
+        public const int ML_KEM_1024_CIPHERTEXT_SIZE = 1568;
+
+        /// <summary>
+        /// Size of an ML-DSA-87 (FIPS 204) public key (2592 bytes)
+        /// </summary>
+        public const int ML_DSA_87_PUBLIC_KEY_SIZE = 2592;
+
+        /// <summary>
+        /// Size of an ML-DSA-87 (FIPS 204) private key in seed form (32 bytes)
+        /// </summary>
+        public const int ML_DSA_87_PRIVATE_SEED_SIZE = 32;
+
+        /// <summary>
+        /// Size of an ML-DSA-87 (FIPS 204) signature (4627 bytes)
+        /// </summary>
+        public const int ML_DSA_87_SIGNATURE_SIZE = 4627;
+
+        /// <summary>
         /// Default number of iterations for PBKDF2 key derivation
         /// </summary>
         public const int PBKDF2_ITERATIONS = 600000;

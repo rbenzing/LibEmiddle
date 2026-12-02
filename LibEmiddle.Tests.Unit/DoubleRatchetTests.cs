@@ -63,13 +63,15 @@ namespace LibEmiddle.Tests.Unit
         }
 
         /// <summary>
-        /// Adds required security fields to an encrypted message
+        /// Checks the security fields the protocol puts in a message's header. They are
+        /// authenticated together with the ciphertext, so a test must not rewrite them:
+        /// doing so is indistinguishable from tampering and the message would be rejected.
         /// </summary>
-        private void AddSecurityFields(EncryptedMessage message, string sessionId)
+        private static void AssertSecurityFields(EncryptedMessage message, string sessionId)
         {
-            message.MessageId = Guid.NewGuid().ToString("N");
-            message.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            message.SessionId = sessionId;
+            Assert.IsFalse(string.IsNullOrEmpty(message.MessageId), "The protocol must give every message an ID.");
+            Assert.IsTrue(message.Timestamp > 0, "The protocol must timestamp every message.");
+            Assert.AreEqual(sessionId, message.SessionId);
         }
 
         #endregion
@@ -88,7 +90,7 @@ namespace LibEmiddle.Tests.Unit
                 aliceSession, originalMessage);
 
             // Add security fields
-            AddSecurityFields(encryptedMessage, sessionId);
+            AssertSecurityFields(encryptedMessage, sessionId);
 
             // Bob decrypts the message
             var (bobUpdatedSession, decryptedMessage) = _doubleRatchetProtocol.Decrypt(
@@ -166,7 +168,7 @@ namespace LibEmiddle.Tests.Unit
                 var (updatedSession, encrypted) = _doubleRatchetProtocol.Encrypt(
                     currentSession, message);
 
-                AddSecurityFields(encrypted, sessionId);
+                AssertSecurityFields(encrypted, sessionId);
                 encryptedMessages.Add(encrypted);
                 currentSession = updatedSession;
             }
@@ -306,7 +308,7 @@ namespace LibEmiddle.Tests.Unit
                         Assert.IsNotNull(updatedAliceSession, $"Alice's session update failed at message {i}");
                         Assert.IsNotNull(encrypted, $"Message encryption failed at message {i}");
 
-                        AddSecurityFields(encrypted, sessionId);
+                        AssertSecurityFields(encrypted, sessionId);
                         var (updatedBobSession, decrypted) = _doubleRatchetProtocol.Decrypt(
                             currentBobSession, encrypted);
 
@@ -327,7 +329,7 @@ namespace LibEmiddle.Tests.Unit
                         Assert.IsNotNull(updatedBobSession, $"Bob's session update failed at message {i}");
                         Assert.IsNotNull(encrypted, $"Message encryption failed at message {i}");
 
-                        AddSecurityFields(encrypted, sessionId);
+                        AssertSecurityFields(encrypted, sessionId);
                         var (updatedAliceSession, decrypted) = _doubleRatchetProtocol.Decrypt(
                             currentAliceSession, encrypted);
 
@@ -417,11 +419,6 @@ namespace LibEmiddle.Tests.Unit
             // Send a message from Alice to Bob
             string message = "Message that should not be replayable";
             var (_, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, message);
-
-            // Add security fields
-            encrypted.MessageId = Guid.NewGuid().ToString("N");
-            encrypted.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            encrypted.SessionId = sessionId;
 
             // First decryption should succeed
             var (bobUpdatedSession, decrypted) = _doubleRatchetProtocol.Decrypt(bobSession, encrypted);
@@ -550,7 +547,7 @@ namespace LibEmiddle.Tests.Unit
 
             // Act
             var (aliceUpdatedSession, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, longMessage);
-            AddSecurityFields(encrypted, sessionId);
+            AssertSecurityFields(encrypted, sessionId);
 
             var (bobUpdatedSession, decrypted) = _doubleRatchetProtocol.Decrypt(bobSession, encrypted);
 
@@ -589,7 +586,7 @@ namespace LibEmiddle.Tests.Unit
 
             // Act
             var (aliceUpdatedSession, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, zeroByteMessage);
-            AddSecurityFields(encrypted, sessionId);
+            AssertSecurityFields(encrypted, sessionId);
 
             var (bobUpdatedSession, decrypted) = _doubleRatchetProtocol.Decrypt(bobSession, encrypted);
 
@@ -607,7 +604,7 @@ namespace LibEmiddle.Tests.Unit
 
             // Act
             var (aliceUpdatedSession, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, specialCharsMessage);
-            AddSecurityFields(encrypted, sessionId);
+            AssertSecurityFields(encrypted, sessionId);
 
             var (bobUpdatedSession, decrypted) = _doubleRatchetProtocol.Decrypt(bobSession, encrypted);
 
@@ -624,9 +621,6 @@ namespace LibEmiddle.Tests.Unit
             string message = "Message with mismatched session ID";
             var (_, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, message);
 
-            // Add security fields but use a completely different session ID
-            encrypted.MessageId = Guid.NewGuid().ToString("N");
-            encrypted.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             encrypted.SessionId = "completely-different-session-id";
 
             // Act & Assert - Expect LibEmiddleException for session ID mismatch
@@ -643,7 +637,7 @@ namespace LibEmiddle.Tests.Unit
             var (aliceSession, bobSession, sessionId) = CreateTestSessionsAsync();
             string message = "Message with invalid DH key";
             var (_, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, message);
-            AddSecurityFields(encrypted, sessionId);
+            AssertSecurityFields(encrypted, sessionId);
 
             // Create a malformed DH key (wrong length)
             encrypted.SenderDHKey = new byte[16]; // Too short
@@ -661,7 +655,7 @@ namespace LibEmiddle.Tests.Unit
             var (aliceSession, bobSession, sessionId) = CreateTestSessionsAsync();
             string message = "Message with extreme message number";
             var (_, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, message);
-            AddSecurityFields(encrypted, sessionId);
+            AssertSecurityFields(encrypted, sessionId);
 
             // Set an unreasonably high message number
             encrypted.SenderMessageNumber = uint.MaxValue;
@@ -703,7 +697,7 @@ namespace LibEmiddle.Tests.Unit
                     currentAliceSession, message, KeyRotationStrategy.AfterEveryMessage);
 
                 // Add security fields
-                AddSecurityFields(encrypted, sessionId);
+                AssertSecurityFields(encrypted, sessionId);
 
                 // Assert - Verify key has changed
                 Assert.IsNotNull(updatedSession, "Session update should not be null");
@@ -740,7 +734,7 @@ namespace LibEmiddle.Tests.Unit
                 var (updatedSession, encrypted) = _doubleRatchetProtocol.Encrypt(
                     currentAliceSession, message, KeyRotationStrategy.Standard);
 
-                AddSecurityFields(encrypted, sessionId);
+                AssertSecurityFields(encrypted, sessionId);
                 currentAliceSession = updatedSession;
 
                 // Store the session after expected rotation point

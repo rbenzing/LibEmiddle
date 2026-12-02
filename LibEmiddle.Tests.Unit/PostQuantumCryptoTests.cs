@@ -1,26 +1,19 @@
-#pragma warning disable CS8632 // nullable annotation outside #nullable context
-#pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type
-#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using LibEmiddle.Abstractions;
 using LibEmiddle.Crypto.PostQuantum;
 using LibEmiddle.Domain;
 using LibEmiddle.Domain.Enums;
+using LibEmiddle.Domain.Exceptions;
 
 namespace LibEmiddle.Tests.Unit
 {
     /// <summary>
-    /// Unit tests for PostQuantumCryptoFactory and PostQuantumCryptoStub.
-    ///
-    /// The stub implementation uses randomly generated placeholder data for every
-    /// operation. Key encapsulation (KEM) is simulated: the stub does NOT perform
-    /// real KEM, so decapsulation with the "correct" private key returns a freshly
-    /// generated random secret rather than the one produced during encapsulation.
-    /// The tests below accurately reflect this stub behaviour.
+    /// Tests for <see cref="PostQuantumCryptoFactory"/>: it must describe the implemented
+    /// algorithms correctly and must never hand out anything but a working implementation.
+    /// These tests do not need platform ML-KEM/ML-DSA support.
     /// </summary>
     [TestClass]
     public class PostQuantumCryptoFactoryTests
@@ -33,58 +26,44 @@ namespace LibEmiddle.Tests.Unit
             _factory = new PostQuantumCryptoFactory();
         }
 
-        // ---------------------------------------------------------------
-        // Factory creation
-        // ---------------------------------------------------------------
-
         [TestMethod]
-        public void Factory_Instantiation_DoesNotThrow()
-        {
-            // Arrange / Act / Assert
-            var factory = new PostQuantumCryptoFactory();
-            Assert.IsNotNull(factory, "Factory must be constructable without errors");
-        }
-
-        [TestMethod]
-        public async Task CreateAsync_KyberAlgorithm_ReturnsProvider()
-        {
-            // Arrange
-            var options = new PostQuantumOptions { RunSelfTests = false };
-
-            // Act
-            IPostQuantumCrypto provider = await _factory.CreateAsync(PostQuantumAlgorithm.Kyber768, options);
-
-            // Assert
-            Assert.IsNotNull(provider, "Factory must return a non-null provider for Kyber768");
-        }
-
-        [TestMethod]
-        [ExpectedException(typeof(ArgumentException))]
         public async Task CreateAsync_NoneAlgorithm_ThrowsArgumentException()
         {
-            await _factory.CreateAsync(PostQuantumAlgorithm.None);
+            await Assert.ThrowsExceptionAsync<ArgumentException>(
+                () => _factory.CreateAsync(PostQuantumAlgorithm.None));
         }
 
         [TestMethod]
-        public void GetAvailableAlgorithms_ReturnsNonEmptyList()
+        [DataRow(PostQuantumAlgorithm.Falcon512)]
+        [DataRow(PostQuantumAlgorithm.Falcon1024)]
+        [DataRow(PostQuantumAlgorithm.SPHINCS_SHA256_256f)]
+        [DataRow(PostQuantumAlgorithm.ClassicMcEliece)]
+        [DataRow(PostQuantumAlgorithm.HQC)]
+        public async Task CreateAsync_UnimplementedAlgorithm_ThrowsInsteadOfReturningAPlaceholder(PostQuantumAlgorithm algorithm)
         {
-            var algorithms = _factory.GetAvailableAlgorithms().ToList();
-            Assert.IsTrue(algorithms.Count > 0, "At least one algorithm must be available");
+            await Assert.ThrowsExceptionAsync<NotSupportedException>(() => _factory.CreateAsync(algorithm));
+            Assert.IsFalse(_factory.IsAlgorithmAvailable(algorithm));
         }
 
         [TestMethod]
-        public void GetAvailableAlgorithms_ContainsAllKyberVariants()
+        public void GetAvailableAlgorithms_MatchesPlatformSupport()
         {
-            var algorithms = _factory.GetAvailableAlgorithms();
-            Assert.IsTrue(algorithms.Contains(PostQuantumAlgorithm.Kyber512));
-            Assert.IsTrue(algorithms.Contains(PostQuantumAlgorithm.Kyber768));
-            Assert.IsTrue(algorithms.Contains(PostQuantumAlgorithm.Kyber1024));
-        }
+            var available = _factory.GetAvailableAlgorithms().ToList();
 
-        [TestMethod]
-        public void IsAlgorithmAvailable_Kyber768_ReturnsTrue()
-        {
-            Assert.IsTrue(_factory.IsAlgorithmAvailable(PostQuantumAlgorithm.Kyber768));
+            if (PostQuantumPrimitives.IsSupported)
+            {
+                CollectionAssert.AreEquivalent(
+                    new[]
+                    {
+                        PostQuantumAlgorithm.MlKem512, PostQuantumAlgorithm.MlKem768, PostQuantumAlgorithm.MlKem1024,
+                        PostQuantumAlgorithm.MlDsa44, PostQuantumAlgorithm.MlDsa65, PostQuantumAlgorithm.MlDsa87
+                    },
+                    available);
+            }
+            else
+            {
+                Assert.AreEqual(0, available.Count, "Nothing may be advertised that cannot run on this platform.");
+            }
         }
 
         [TestMethod]
@@ -94,498 +73,337 @@ namespace LibEmiddle.Tests.Unit
         }
 
         [TestMethod]
-        public void GetRecommendedAlgorithm_128BitSecurity_ReturnsKyberVariant()
+        [DataRow(128, PostQuantumAlgorithm.MlKem512)]
+        [DataRow(192, PostQuantumAlgorithm.MlKem768)]
+        [DataRow(256, PostQuantumAlgorithm.MlKem1024)]
+        [DataRow(384, PostQuantumAlgorithm.MlKem1024)]
+        public void GetRecommendedAlgorithm_ReturnsParameterSetMeetingTheLevel(int securityLevel, PostQuantumAlgorithm expected)
         {
-            PostQuantumAlgorithm algo = _factory.GetRecommendedAlgorithm(128, PostQuantumPerformance.Balanced);
-            Assert.AreEqual(PostQuantumAlgorithm.Kyber512, algo);
+            Assert.AreEqual(expected, _factory.GetRecommendedAlgorithm(securityLevel));
+        }
+
+        // FIPS 203 Table 3 and FIPS 204 Table 2. Private key size is the seed size.
+        [TestMethod]
+        [DataRow(PostQuantumAlgorithm.MlKem512, 800, 64, 768, 32, 0)]
+        [DataRow(PostQuantumAlgorithm.MlKem768, 1184, 64, 1088, 32, 0)]
+        [DataRow(PostQuantumAlgorithm.MlKem1024, 1568, 64, 1568, 32, 0)]
+        [DataRow(PostQuantumAlgorithm.MlDsa44, 1312, 32, 0, 0, 2420)]
+        [DataRow(PostQuantumAlgorithm.MlDsa65, 1952, 32, 0, 0, 3309)]
+        [DataRow(PostQuantumAlgorithm.MlDsa87, 2592, 32, 0, 0, 4627)]
+        public void GetAlgorithmInfo_ReportsStandardSizes(
+            PostQuantumAlgorithm algorithm, int publicKey, int privateSeed, int ciphertext, int sharedSecret, int signature)
+        {
+            PostQuantumAlgorithmInfo info = _factory.GetAlgorithmInfo(algorithm);
+
+            Assert.AreEqual(algorithm, info.Algorithm);
+            Assert.IsTrue(info.IsNistApproved);
+            Assert.AreEqual(publicKey, info.KeySizes.PublicKeyBytes);
+            Assert.AreEqual(privateSeed, info.KeySizes.PrivateKeyBytes);
+            Assert.AreEqual(ciphertext, info.KeySizes.CiphertextBytes);
+            Assert.AreEqual(sharedSecret, info.KeySizes.SharedSecretBytes);
+            Assert.AreEqual(signature, info.KeySizes.SignatureBytes);
         }
 
         [TestMethod]
-        public void GetAlgorithmInfo_Kyber512_ReturnCorrectMetadata()
+        public void GetAlgorithmInfo_UnimplementedAlgorithm_ThrowsArgumentException()
         {
-            PostQuantumAlgorithmInfo info = _factory.GetAlgorithmInfo(PostQuantumAlgorithm.Kyber512);
-            Assert.IsNotNull(info);
-            Assert.AreEqual(PostQuantumAlgorithm.Kyber512, info.Algorithm);
-            Assert.IsTrue(info.IsNistApproved, "Kyber512 must be NIST-approved");
-            Assert.AreEqual(128, info.SecurityLevel);
-            Assert.IsTrue(info.KeySizes.PublicKeyBytes > 0, "Public key size must be positive");
-            Assert.IsTrue(info.KeySizes.PrivateKeyBytes > 0, "Private key size must be positive");
+            Assert.ThrowsException<ArgumentException>(() => _factory.GetAlgorithmInfo(PostQuantumAlgorithm.Falcon512));
+        }
+
+        /// <summary>
+        /// The domain layer cannot ask the platform for sizes, so it carries its own constants
+        /// for the hybrid suite. They must stay equal to the platform's definitions.
+        /// </summary>
+        [TestMethod]
+        public void DomainSizeConstants_MatchThePlatformAlgorithmDefinitions()
+        {
+            PostQuantumKeySizes kem = PostQuantumPrimitives.GetKeySizes(PostQuantumAlgorithm.MlKem1024);
+            PostQuantumKeySizes dsa = PostQuantumPrimitives.GetKeySizes(PostQuantumAlgorithm.MlDsa87);
+
+            Assert.AreEqual(Constants.ML_KEM_1024_PUBLIC_KEY_SIZE, kem.PublicKeyBytes);
+            Assert.AreEqual(Constants.ML_KEM_1024_PRIVATE_SEED_SIZE, kem.PrivateKeyBytes);
+            Assert.AreEqual(Constants.ML_KEM_1024_CIPHERTEXT_SIZE, kem.CiphertextBytes);
+            Assert.AreEqual(Constants.ROOT_KEY_SIZE, kem.SharedSecretBytes);
+            Assert.AreEqual(Constants.ML_DSA_87_PUBLIC_KEY_SIZE, dsa.PublicKeyBytes);
+            Assert.AreEqual(Constants.ML_DSA_87_PRIVATE_SEED_SIZE, dsa.PrivateKeyBytes);
+            Assert.AreEqual(Constants.ML_DSA_87_SIGNATURE_SIZE, dsa.SignatureBytes);
         }
 
         [TestMethod]
-        [ExpectedException(typeof(ArgumentException))]
-        public void GetAlgorithmInfo_UnknownAlgorithm_ThrowsArgumentException()
+        public void DefaultOptions_UseTheCnsa20ParameterSetWithNoFallback()
         {
-            _factory.GetAlgorithmInfo(PostQuantumAlgorithm.None);
+            var options = PostQuantumOptions.Default();
+
+            Assert.AreEqual(PostQuantumAlgorithm.MlKem1024, options.PreferredAlgorithm);
+            Assert.AreEqual(0, options.FallbackAlgorithms.Count, "A fallback is a downgrade and must be opt-in.");
+            Assert.AreEqual(0, options.Validate().Count);
         }
     }
 
-    // -------------------------------------------------------------------
-
+    /// <summary>
+    /// Tests that the ML-KEM (FIPS 203) and ML-DSA (FIPS 204) implementations do real
+    /// cryptography: round trips succeed and, just as importantly, tampered or malformed
+    /// input is not accepted. Skipped on platforms without ML-KEM/ML-DSA.
+    /// </summary>
     [TestClass]
-    public class PostQuantumCryptoStubTests
+    public class PostQuantumCryptoTests
     {
-        // Use Kyber768 (KEM algorithm) as the default test algorithm.
-        private const PostQuantumAlgorithm KemAlgorithm = PostQuantumAlgorithm.Kyber768;
-        private const PostQuantumAlgorithm SignAlgorithm = PostQuantumAlgorithm.Dilithium2;
+        private PostQuantumCryptoFactory _factory;
 
-        private static PostQuantumOptions NoSelfTestOptions()
-            => new PostQuantumOptions { RunSelfTests = false };
+        [TestInitialize]
+        public void Setup()
+        {
+            PostQuantumTestSupport.RequirePlatformSupport();
+            _factory = new PostQuantumCryptoFactory();
+        }
+
+        private Task<IPostQuantumCrypto> CreateAsync(PostQuantumAlgorithm algorithm) =>
+            _factory.CreateAsync(algorithm, new PostQuantumOptions { PreferredAlgorithm = algorithm, RunSelfTests = false });
 
         // ---------------------------------------------------------------
-        // Stub construction
-        // ---------------------------------------------------------------
-
-        [TestMethod]
-        public void Stub_Construction_DoesNotThrow()
-        {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            Assert.IsNotNull(stub);
-        }
-
-        [TestMethod]
-        public void Stub_Algorithm_ReflectsConstructorArgument()
-        {
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber512, NoSelfTestOptions());
-            Assert.AreEqual(PostQuantumAlgorithm.Kyber512, stub.Algorithm);
-        }
-
-        [TestMethod]
-        public void Stub_IsNistApproved_TrueForKyber()
-        {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            Assert.IsTrue(stub.IsNistApproved, "Kyber768 must be NIST-approved");
-        }
-
-        [TestMethod]
-        public void Stub_SecurityLevel_MatchesAlgorithm()
-        {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            Assert.AreEqual(192, stub.SecurityLevel, "Kyber768 provides 192-bit security");
-        }
-
-        // ---------------------------------------------------------------
-        // Key generation
+        // ML-KEM
         // ---------------------------------------------------------------
 
         [TestMethod]
-        public async Task GenerateKeyPairAsync_ReturnsNonNullKeyPair()
+        [DataRow(PostQuantumAlgorithm.MlKem512)]
+        [DataRow(PostQuantumAlgorithm.MlKem768)]
+        [DataRow(PostQuantumAlgorithm.MlKem1024)]
+        public async Task Kem_EncapsulateThenDecapsulate_BothSidesGetTheSameSecret(PostQuantumAlgorithm algorithm)
         {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(algorithm);
+            PostQuantumKeySizes sizes = _factory.GetAlgorithmInfo(algorithm).KeySizes;
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
 
-            Assert.IsNotNull(keyPair, "GenerateKeyPairAsync must return a non-null key pair");
+            KemResult encapsulated = await crypto.EncapsulateAsync(pair.PublicKey);
+            byte[] decapsulated = await crypto.DecapsulateAsync(pair.PrivateKey, encapsulated.Ciphertext);
+
+            Assert.AreEqual(sizes.PublicKeyBytes, pair.PublicKey.KeyData.Length);
+            Assert.AreEqual(sizes.PrivateKeyBytes, pair.PrivateKey.GetKeyDataCopy().Length);
+            Assert.AreEqual(sizes.CiphertextBytes, encapsulated.Ciphertext.Length);
+            Assert.AreEqual(sizes.SharedSecretBytes, encapsulated.SharedSecret.Length);
+            CollectionAssert.AreEqual(encapsulated.SharedSecret, decapsulated,
+                "The decapsulating side must recover exactly the secret the encapsulating side produced.");
         }
 
         [TestMethod]
-        public async Task GenerateKeyPairAsync_PublicKey_HasExpectedLength()
+        public async Task Kem_TamperedCiphertext_DoesNotYieldTheSendersSecret()
         {
-            // Kyber768 public key: 1184 bytes
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
+            KemResult encapsulated = await crypto.EncapsulateAsync(pair.PublicKey);
 
-            Assert.IsNotNull(keyPair.PublicKey);
-            Assert.AreEqual(1184, keyPair.PublicKey.KeyData.Length,
-                "Kyber768 public key must be 1184 bytes");
+            byte[] tampered = (byte[])encapsulated.Ciphertext.Clone();
+            tampered[100] ^= 0x01;
+            byte[] fromTampered = await crypto.DecapsulateAsync(pair.PrivateKey, tampered);
+
+            // ML-KEM rejects implicitly: it returns a secret, but an unrelated one.
+            Assert.IsNotNull(fromTampered);
+            CollectionAssert.AreNotEqual(encapsulated.SharedSecret, fromTampered);
         }
 
         [TestMethod]
-        public async Task GenerateKeyPairAsync_PrivateKey_HasExpectedLength()
+        public async Task Kem_DecapsulateWithADifferentPrivateKey_DoesNotYieldTheSendersSecret()
         {
-            // Kyber768 private key: 2400 bytes
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
+            PostQuantumKeyPair intended = await crypto.GenerateKeyPairAsync();
+            PostQuantumKeyPair other = await crypto.GenerateKeyPairAsync();
+            KemResult encapsulated = await crypto.EncapsulateAsync(intended.PublicKey);
 
-            Assert.IsNotNull(keyPair.PrivateKey);
-            Assert.AreEqual(2400, keyPair.PrivateKey.KeyData.Length,
-                "Kyber768 private key must be 2400 bytes");
+            byte[] fromOther = await crypto.DecapsulateAsync(other.PrivateKey, encapsulated.Ciphertext);
+
+            CollectionAssert.AreNotEqual(encapsulated.SharedSecret, fromOther);
         }
 
         [TestMethod]
-        public async Task GenerateKeyPairAsync_KeyPairAlgorithmMatchesStub()
+        public async Task Kem_EncapsulatingTwiceToTheSameKey_ProducesIndependentSecrets()
         {
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber512, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
 
-            Assert.AreEqual(PostQuantumAlgorithm.Kyber512, keyPair.Algorithm);
-            Assert.AreEqual(PostQuantumAlgorithm.Kyber512, keyPair.PublicKey.Algorithm);
-            Assert.AreEqual(PostQuantumAlgorithm.Kyber512, keyPair.PrivateKey.Algorithm);
+            KemResult first = await crypto.EncapsulateAsync(pair.PublicKey);
+            KemResult second = await crypto.EncapsulateAsync(pair.PublicKey);
+
+            CollectionAssert.AreNotEqual(first.Ciphertext, second.Ciphertext);
+            CollectionAssert.AreNotEqual(first.SharedSecret, second.SharedSecret);
         }
 
         [TestMethod]
-        public async Task GenerateKeyPairAsync_PublicAndPrivateKey_ShareSameKeyId()
+        public async Task Kem_WrongLengthCiphertext_ReturnsNull()
         {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
 
-            Assert.IsFalse(string.IsNullOrEmpty(keyPair.PublicKey.KeyId),
-                "Public key ID must not be empty");
-            Assert.AreEqual(keyPair.PublicKey.KeyId, keyPair.PrivateKey.KeyId,
-                "Public and private key must share the same key ID");
+            Assert.IsNull(await crypto.DecapsulateAsync(pair.PrivateKey, new byte[10]));
         }
 
         [TestMethod]
-        public async Task GenerateKeyPairAsync_CalledTwice_ProducesDifferentPublicKeys()
+        public async Task Kem_MalformedPublicKey_IsRejected()
         {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            PostQuantumKeyPair first = await stub.GenerateKeyPairAsync();
-            PostQuantumKeyPair second = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
 
-            CollectionAssert.AreNotEqual(first.PublicKey.KeyData, second.PublicKey.KeyData,
-                "Two independently generated key pairs must have different public keys");
-        }
+            // Right length, but every coefficient is out of range: fails the FIPS 203 modulus check.
+            byte[] outOfRange = Enumerable.Repeat((byte)0xFF, Constants.ML_KEM_1024_PUBLIC_KEY_SIZE).ToArray();
+            var malformed = new PostQuantumPublicKey { Algorithm = PostQuantumAlgorithm.MlKem1024, KeyData = outOfRange, KeyId = "x" };
 
-        // ---------------------------------------------------------------
-        // Encapsulation (KEM)
-        // ---------------------------------------------------------------
-
-        [TestMethod]
-        public async Task EncapsulateAsync_ValidPublicKey_ReturnsCiphertext()
-        {
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-
-            KemResult result = await stub.EncapsulateAsync(keyPair.PublicKey);
-
-            Assert.IsNotNull(result, "EncapsulateAsync must return a non-null result");
-            Assert.IsNotNull(result.Ciphertext, "Ciphertext must not be null");
-            Assert.IsTrue(result.Ciphertext.Length > 0, "Ciphertext must be non-empty");
+            var ex = await Assert.ThrowsExceptionAsync<LibEmiddleException>(() => crypto.EncapsulateAsync(malformed));
+            Assert.AreEqual(LibEmiddleErrorCode.InvalidKey, ex.ErrorCode);
+            Assert.IsFalse(PostQuantumPrimitives.ValidateKemPublicKey(PostQuantumAlgorithm.MlKem1024, outOfRange));
+            Assert.IsFalse(PostQuantumPrimitives.ValidateKemPublicKey(PostQuantumAlgorithm.MlKem1024, new byte[100]));
         }
 
         [TestMethod]
-        public async Task EncapsulateAsync_ValidPublicKey_ReturnsSharedSecret()
+        public async Task Kem_KeyOfAnotherParameterSet_ThrowsArgumentException()
         {
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto768 = await CreateAsync(PostQuantumAlgorithm.MlKem768);
+            IPostQuantumCrypto crypto1024 = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
+            PostQuantumKeyPair pair768 = await crypto768.GenerateKeyPairAsync();
 
-            KemResult result = await stub.EncapsulateAsync(keyPair.PublicKey);
-
-            Assert.IsNotNull(result.SharedSecret, "SharedSecret must not be null");
-            Assert.IsTrue(result.SharedSecret.Length > 0, "SharedSecret must be non-empty");
-        }
-
-        [TestMethod]
-        public async Task EncapsulateAsync_Kyber768_CiphertextHasExpectedLength()
-        {
-            // Kyber768 ciphertext: 1088 bytes
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-
-            KemResult result = await stub.EncapsulateAsync(keyPair.PublicKey);
-
-            Assert.AreEqual(1088, result.Ciphertext.Length,
-                "Kyber768 ciphertext must be 1088 bytes");
-        }
-
-        [TestMethod]
-        public async Task EncapsulateAsync_Kyber768_SharedSecretHasExpectedLength()
-        {
-            // Kyber768 shared secret: 32 bytes
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-
-            KemResult result = await stub.EncapsulateAsync(keyPair.PublicKey);
-
-            Assert.AreEqual(32, result.SharedSecret.Length,
-                "Kyber768 shared secret must be 32 bytes");
-        }
-
-        [TestMethod]
-        [ExpectedException(typeof(ArgumentException))]
-        public async Task EncapsulateAsync_WrongAlgorithmPublicKey_ThrowsArgumentException()
-        {
-            using var stub768 = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            using var stub512 = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber512, NoSelfTestOptions());
-
-            PostQuantumKeyPair keyPair512 = await stub512.GenerateKeyPairAsync();
-
-            // Pass a Kyber512 public key to a Kyber768 stub — must throw.
-            await stub768.EncapsulateAsync(keyPair512.PublicKey);
-        }
-
-        [TestMethod]
-        public async Task EncapsulateAsync_ContainsIsStubMetadata()
-        {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-
-            KemResult result = await stub.EncapsulateAsync(keyPair.PublicKey);
-
-            Assert.IsTrue(result.Metadata.ContainsKey("IsStub"),
-                "KemResult metadata must include 'IsStub' flag");
-            Assert.AreEqual(true, result.Metadata["IsStub"]);
+            await Assert.ThrowsExceptionAsync<ArgumentException>(() => crypto1024.EncapsulateAsync(pair768.PublicKey));
         }
 
         // ---------------------------------------------------------------
-        // Decapsulation (KEM) — stub behaviour
-        //
-        // IMPORTANT: This is a stub. DecapsulateAsync generates a fresh random
-        // shared secret; it does NOT recover the encapsulated secret. Tests
-        // therefore validate shape (non-null, correct length, non-zero) rather
-        // than semantic equivalence with the encapsulated secret.
+        // ML-DSA
         // ---------------------------------------------------------------
 
         [TestMethod]
-        public async Task DecapsulateAsync_CorrectLengthCiphertext_ReturnsNonNullSecret()
+        [DataRow(PostQuantumAlgorithm.MlDsa44)]
+        [DataRow(PostQuantumAlgorithm.MlDsa65)]
+        [DataRow(PostQuantumAlgorithm.MlDsa87)]
+        public async Task Signature_SignThenVerify_Succeeds(PostQuantumAlgorithm algorithm)
         {
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            KemResult encResult = await stub.EncapsulateAsync(keyPair.PublicKey);
+            IPostQuantumCrypto crypto = await CreateAsync(algorithm);
+            PostQuantumKeySizes sizes = _factory.GetAlgorithmInfo(algorithm).KeySizes;
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
+            byte[] message = "attack at dawn"u8.ToArray();
 
-            byte[] sharedSecret = await stub.DecapsulateAsync(keyPair.PrivateKey, encResult.Ciphertext);
+            byte[] signature = await crypto.SignAsync(pair.PrivateKey, message);
 
-            Assert.IsNotNull(sharedSecret, "DecapsulateAsync must return a non-null value for valid ciphertext length");
+            Assert.AreEqual(sizes.SignatureBytes, signature.Length);
+            Assert.IsTrue(await crypto.VerifyAsync(pair.PublicKey, message, signature));
         }
 
         [TestMethod]
-        public async Task DecapsulateAsync_CorrectLengthCiphertext_ReturnsExpectedSecretLength()
+        public async Task Signature_OverADifferentMessage_IsRejected()
         {
-            // Kyber768 shared secret: 32 bytes
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            KemResult encResult = await stub.EncapsulateAsync(keyPair.PublicKey);
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlDsa87);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
+            byte[] signature = await crypto.SignAsync(pair.PrivateKey, "attack at dawn"u8.ToArray());
 
-            byte[] sharedSecret = await stub.DecapsulateAsync(keyPair.PrivateKey, encResult.Ciphertext);
-
-            Assert.IsNotNull(sharedSecret);
-            Assert.AreEqual(32, sharedSecret.Length,
-                "Kyber768 decapsulated shared secret must be 32 bytes");
+            Assert.IsFalse(await crypto.VerifyAsync(pair.PublicKey, "attack at dusk"u8.ToArray(), signature));
         }
 
         [TestMethod]
-        public async Task DecapsulateAsync_InvalidCiphertextLength_ReturnsNull()
+        public async Task Signature_Tampered_IsRejected()
         {
-            // A ciphertext with the wrong length must cause the stub to return null.
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlDsa87);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
+            byte[] message = "attack at dawn"u8.ToArray();
+            byte[] signature = await crypto.SignAsync(pair.PrivateKey, message);
 
-            byte[] wrongLengthCiphertext = new byte[100]; // Kyber768 expects 1088 bytes
+            signature[signature.Length / 2] ^= 0x01;
 
-            byte[] result = await stub.DecapsulateAsync(keyPair.PrivateKey, wrongLengthCiphertext);
-
-            Assert.IsNull(result, "Decapsulation with wrong-length ciphertext must return null");
+            Assert.IsFalse(await crypto.VerifyAsync(pair.PublicKey, message, signature));
         }
 
         [TestMethod]
-        [ExpectedException(typeof(ArgumentException))]
-        public async Task DecapsulateAsync_WrongAlgorithmPrivateKey_ThrowsArgumentException()
+        public async Task Signature_FromAnotherKey_IsRejected()
         {
-            using var stub768 = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            using var stub512 = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber512, NoSelfTestOptions());
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlDsa87);
+            PostQuantumKeyPair signer = await crypto.GenerateKeyPairAsync();
+            PostQuantumKeyPair other = await crypto.GenerateKeyPairAsync();
+            byte[] message = "attack at dawn"u8.ToArray();
+            byte[] signature = await crypto.SignAsync(signer.PrivateKey, message);
 
-            PostQuantumKeyPair keyPair512 = await stub512.GenerateKeyPairAsync();
-            PostQuantumKeyPair keyPair768 = await stub768.GenerateKeyPairAsync();
-            KemResult enc = await stub768.EncapsulateAsync(keyPair768.PublicKey);
+            Assert.IsFalse(await crypto.VerifyAsync(other.PublicKey, message, signature));
+        }
 
-            // Pass a Kyber512 private key to a Kyber768 stub — must throw.
-            await stub768.DecapsulateAsync(keyPair512.PrivateKey, enc.Ciphertext);
+        /// <summary>
+        /// The stub this implementation replaced returned true for any signature of the right
+        /// length. Random bytes of the right length must not verify.
+        /// </summary>
+        [TestMethod]
+        public async Task Signature_RandomBytesOfTheRightLength_AreRejected()
+        {
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlDsa87);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
+            byte[] forged = System.Security.Cryptography.RandomNumberGenerator.GetBytes(Constants.ML_DSA_87_SIGNATURE_SIZE);
+
+            Assert.IsFalse(await crypto.VerifyAsync(pair.PublicKey, "attack at dawn"u8.ToArray(), forged));
         }
 
         [TestMethod]
-        public async Task DecapsulateAsync_StubNote_TwoCallsReturnDifferentSecrets()
+        public async Task Signature_WrongLengthSignatureOrKey_ReturnsFalseWithoutThrowing()
         {
-            // The stub generates a fresh random secret on every call. This test documents
-            // and verifies that known-stub behaviour: two decapsulation calls on the same
-            // ciphertext produce different outputs. Real KEM implementations would always
-            // return the same shared secret.
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Kyber768, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            KemResult enc = await stub.EncapsulateAsync(keyPair.PublicKey);
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlDsa87);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
+            byte[] message = "attack at dawn"u8.ToArray();
+            byte[] signature = await crypto.SignAsync(pair.PrivateKey, message);
+            var shortKey = new PostQuantumPublicKey { Algorithm = PostQuantumAlgorithm.MlDsa87, KeyData = new byte[32], KeyId = "x" };
 
-            byte[] secret1 = await stub.DecapsulateAsync(keyPair.PrivateKey, enc.Ciphertext);
-            byte[] secret2 = await stub.DecapsulateAsync(keyPair.PrivateKey, enc.Ciphertext);
-
-            Assert.IsNotNull(secret1);
-            Assert.IsNotNull(secret2);
-
-            // The stub returns random bytes each time — the two results should differ.
-            bool areSame = secret1.Length == secret2.Length &&
-                           System.Linq.Enumerable.SequenceEqual(secret1, secret2);
-            // Statistically impossible for two independent 32-byte CSPRNG outputs to match.
-            Assert.IsFalse(areSame,
-                "Stub decapsulation returns fresh random bytes each call — results must differ");
-        }
-
-        // ---------------------------------------------------------------
-        // Signature operations (Dilithium)
-        // ---------------------------------------------------------------
-
-        [TestMethod]
-        public async Task SignAsync_ValidPrivateKey_ReturnsNonEmptySignature()
-        {
-            using var stub = new PostQuantumCryptoStub(SignAlgorithm, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            byte[] message = System.Text.Encoding.UTF8.GetBytes("Hello, post-quantum world!");
-
-            byte[] signature = await stub.SignAsync(keyPair.PrivateKey, message);
-
-            Assert.IsNotNull(signature, "Signature must not be null");
-            Assert.IsTrue(signature.Length > 0, "Signature must be non-empty");
+            Assert.IsFalse(await crypto.VerifyAsync(pair.PublicKey, message, new byte[64]));
+            Assert.IsFalse(await crypto.VerifyAsync(pair.PublicKey, message, Array.Empty<byte>()));
+            Assert.IsFalse(await crypto.VerifyAsync(shortKey, message, signature));
         }
 
         [TestMethod]
-        public async Task SignAsync_Dilithium2_SignatureHasExpectedLength()
+        public void Signature_PublicKeyDerivedFromSeed_MatchesTheGeneratedPublicKey()
         {
-            // Dilithium2 signature: 2420 bytes
-            using var stub = new PostQuantumCryptoStub(PostQuantumAlgorithm.Dilithium2, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            byte[] message = System.Text.Encoding.UTF8.GetBytes("Test message");
+            KeyPair generated = PostQuantumPrimitives.GenerateSignatureKeyPair(PostQuantumAlgorithm.MlDsa87);
 
-            byte[] signature = await stub.SignAsync(keyPair.PrivateKey, message);
+            byte[] derived = PostQuantumPrimitives.DeriveSignaturePublicKey(PostQuantumAlgorithm.MlDsa87, generated.PrivateKey);
 
-            Assert.AreEqual(2420, signature.Length, "Dilithium2 signature must be 2420 bytes");
-        }
-
-        [TestMethod]
-        [ExpectedException(typeof(ArgumentException))]
-        public async Task SignAsync_WrongAlgorithmPrivateKey_ThrowsArgumentException()
-        {
-            using var stubDil = new PostQuantumCryptoStub(PostQuantumAlgorithm.Dilithium2, NoSelfTestOptions());
-            using var stubFal = new PostQuantumCryptoStub(PostQuantumAlgorithm.Falcon512, NoSelfTestOptions());
-
-            PostQuantumKeyPair keyPairFal = await stubFal.GenerateKeyPairAsync();
-            byte[] message = System.Text.Encoding.UTF8.GetBytes("message");
-
-            await stubDil.SignAsync(keyPairFal.PrivateKey, message);
-        }
-
-        [TestMethod]
-        public async Task VerifyAsync_ValidSignatureAndMessage_ReturnsTrue()
-        {
-            using var stub = new PostQuantumCryptoStub(SignAlgorithm, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            byte[] message = System.Text.Encoding.UTF8.GetBytes("Verify me");
-            byte[] signature = await stub.SignAsync(keyPair.PrivateKey, message);
-
-            bool isValid = await stub.VerifyAsync(keyPair.PublicKey, message, signature);
-
-            Assert.IsTrue(isValid, "Stub must return true for a valid-length signature over a non-empty message");
-        }
-
-        [TestMethod]
-        public async Task VerifyAsync_WrongLengthSignature_ReturnsFalse()
-        {
-            using var stub = new PostQuantumCryptoStub(SignAlgorithm, NoSelfTestOptions());
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            byte[] message = System.Text.Encoding.UTF8.GetBytes("Verify me");
-            byte[] wrongSignature = new byte[10]; // Dilithium2 expects 2420 bytes
-
-            bool isValid = await stub.VerifyAsync(keyPair.PublicKey, message, wrongSignature);
-
-            Assert.IsFalse(isValid, "Verify must return false for a signature with wrong length");
+            CollectionAssert.AreEqual(generated.PublicKey, derived);
         }
 
         // ---------------------------------------------------------------
-        // Self-test
+        // Misuse and self-test
         // ---------------------------------------------------------------
 
         [TestMethod]
-        public async Task RunSelfTestAsync_ReturnsSuccessResult()
+        public async Task OperationsOfTheOtherKind_ThrowNotSupported()
         {
-            var options = new PostQuantumOptions { RunSelfTests = false };
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, options);
+            IPostQuantumCrypto kem = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
+            IPostQuantumCrypto dsa = await CreateAsync(PostQuantumAlgorithm.MlDsa87);
+            PostQuantumKeyPair kemPair = await kem.GenerateKeyPairAsync();
+            PostQuantumKeyPair dsaPair = await dsa.GenerateKeyPairAsync();
 
-            PostQuantumTestResults results = await stub.RunSelfTestAsync();
-
-            Assert.IsNotNull(results, "Self-test must return a non-null result");
-            Assert.IsTrue(results.Success, "Stub self-test must succeed");
+            await Assert.ThrowsExceptionAsync<NotSupportedException>(() => kem.SignAsync(kemPair.PrivateKey, new byte[1]));
+            await Assert.ThrowsExceptionAsync<NotSupportedException>(() => dsa.EncapsulateAsync(dsaPair.PublicKey));
         }
 
         [TestMethod]
-        public async Task RunSelfTestAsync_ContainsWarningMessages()
+        public async Task HybridKeyAgreement_IsNotSupported()
         {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            PostQuantumTestResults results = await stub.RunSelfTestAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(PostQuantumAlgorithm.MlKem1024);
+            PostQuantumKeyPair pair = await crypto.GenerateKeyPairAsync();
 
-            Assert.IsTrue(results.Messages != null && results.Messages.Count > 0,
-                "Self-test results must contain at least one warning message");
+            // It must refuse rather than return a value that two parties could never agree on.
+            await Assert.ThrowsExceptionAsync<NotSupportedException>(
+                () => crypto.HybridKeyAgreementAsync(new byte[32], pair.PrivateKey, new byte[32], pair.PublicKey));
         }
 
         [TestMethod]
-        public async Task RunSelfTestAsync_MetadataContainsIsStubFlag()
+        [DataRow(PostQuantumAlgorithm.MlKem1024)]
+        [DataRow(PostQuantumAlgorithm.MlDsa87)]
+        public async Task RunSelfTestAsync_PassesAndDoesNotIdentifyAsAStub(PostQuantumAlgorithm algorithm)
         {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            PostQuantumTestResults results = await stub.RunSelfTestAsync();
+            IPostQuantumCrypto crypto = await CreateAsync(algorithm);
 
-            Assert.IsTrue(results.Metadata.ContainsKey("IsStub"),
-                "Self-test metadata must contain 'IsStub' key");
-            Assert.AreEqual(true, results.Metadata["IsStub"]);
-        }
+            PostQuantumTestResults results = await crypto.RunSelfTestAsync();
 
-        // ---------------------------------------------------------------
-        // Performance estimation
-        // ---------------------------------------------------------------
-
-        [TestMethod]
-        public async Task EstimatePerformanceAsync_KeyGeneration_ReturnsMetrics()
-        {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            OperationMetrics metrics = await stub.EstimatePerformanceAsync(PostQuantumOperation.KeyGeneration);
-
-            Assert.IsNotNull(metrics, "EstimatePerformanceAsync must return non-null metrics");
-            Assert.IsTrue(metrics.EstimatedDuration > TimeSpan.Zero,
-                "Estimated duration for key generation must be positive");
+            Assert.IsTrue(results.Success, string.Join("; ", results.Messages));
+            Assert.IsFalse(results.Metadata.ContainsKey("IsStub"));
+            Assert.AreEqual(3, results.PerformanceResults.Count);
         }
 
         [TestMethod]
-        public async Task EstimatePerformanceAsync_AllOperations_DoNotThrow()
+        public async Task CreateAsync_WithSelfTestsEnabled_ReturnsAWorkingInstance()
         {
-            using var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
+            IPostQuantumCrypto crypto = await _factory.CreateAsync(PostQuantumAlgorithm.MlKem1024);
 
-            foreach (PostQuantumOperation op in Enum.GetValues<PostQuantumOperation>())
-            {
-                OperationMetrics metrics = await stub.EstimatePerformanceAsync(op);
-                Assert.IsNotNull(metrics, $"Metrics must not be null for operation {op}");
-            }
-        }
-
-        // ---------------------------------------------------------------
-        // Dispose
-        // ---------------------------------------------------------------
-
-        [TestMethod]
-        public void Dispose_CalledTwice_DoesNotThrow()
-        {
-            var stub = new PostQuantumCryptoStub(KemAlgorithm, NoSelfTestOptions());
-            stub.Dispose();
-            // Second dispose must not throw.
-            stub.Dispose();
-        }
-
-        // ---------------------------------------------------------------
-        // All Kyber variants — key size matrix
-        // ---------------------------------------------------------------
-
-        [TestMethod]
-        [DataRow(PostQuantumAlgorithm.Kyber512,  800, 1632, 768,  32)]
-        [DataRow(PostQuantumAlgorithm.Kyber768,  1184, 2400, 1088, 32)]
-        [DataRow(PostQuantumAlgorithm.Kyber1024, 1568, 3168, 1568, 32)]
-        public async Task KyberVariants_KeyAndCiphertextSizes_MatchSpec(
-            PostQuantumAlgorithm algorithm,
-            int expectedPubKeyBytes,
-            int expectedPrivKeyBytes,
-            int expectedCiphertextBytes,
-            int expectedSharedSecretBytes)
-        {
-            var options = new PostQuantumOptions { RunSelfTests = false };
-            using var stub = new PostQuantumCryptoStub(algorithm, options);
-
-            PostQuantumKeyPair keyPair = await stub.GenerateKeyPairAsync();
-            Assert.AreEqual(expectedPubKeyBytes, keyPair.PublicKey.KeyData.Length,
-                $"{algorithm} public key size");
-            Assert.AreEqual(expectedPrivKeyBytes, keyPair.PrivateKey.KeyData.Length,
-                $"{algorithm} private key size");
-
-            KemResult enc = await stub.EncapsulateAsync(keyPair.PublicKey);
-            Assert.AreEqual(expectedCiphertextBytes, enc.Ciphertext.Length,
-                $"{algorithm} ciphertext size");
-            Assert.AreEqual(expectedSharedSecretBytes, enc.SharedSecret.Length,
-                $"{algorithm} shared secret size");
-
-            byte[] decSecret = await stub.DecapsulateAsync(keyPair.PrivateKey, enc.Ciphertext);
-            Assert.IsNotNull(decSecret);
-            Assert.AreEqual(expectedSharedSecretBytes, decSecret.Length,
-                $"{algorithm} decapsulated shared secret size");
+            Assert.AreEqual(PostQuantumAlgorithm.MlKem1024, crypto.Algorithm);
+            Assert.AreEqual(256, crypto.SecurityLevel);
+            Assert.IsTrue(crypto.IsNistApproved);
         }
     }
 }

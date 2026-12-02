@@ -113,15 +113,15 @@ namespace LibEmiddle.Messaging.Transport
                 // Update session only after successful encryption
                 _session = updatedSession;
 
-                // Set timestamp in the EncryptedMessage object for replay protection
-                encryptedMessage.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
+                // The message's header (including its timestamp and ID) is authenticated with the
+                // ciphertext, so every header field is sent exactly as the protocol produced it.
                 // Convert encrypted message to transportable format using our standardized serialization
                 var messageData = new
                 {
                     ciphertext = Convert.ToBase64String(encryptedMessage.Ciphertext!),
                     nonce = Convert.ToBase64String(encryptedMessage.Nonce!),
                     messageNumber = encryptedMessage.SenderMessageNumber,
+                    previousChainLength = encryptedMessage.PreviousChainLength,
                     senderDHKey = Convert.ToBase64String(encryptedMessage.SenderDHKey!),
                     timestamp = encryptedMessage.Timestamp,
                     messageId = encryptedMessage.MessageId,
@@ -255,15 +255,21 @@ namespace LibEmiddle.Messaging.Transport
                 }
 
                 // Try to get message ID if available
-                Guid messageId = Guid.NewGuid(); // Default to a new ID
+                // The message ID is part of the authenticated header, so it is used exactly as
+                // received: reformatting it would make a genuine message fail authentication.
+                string? messageId = null;
                 if (messageData.TryGetValue("messageId", out JsonElement messageIdElement) &&
                     messageIdElement.ValueKind == JsonValueKind.String)
                 {
-                    string? messageIdStr = messageIdElement.GetString();
-                    if (!string.IsNullOrEmpty(messageIdStr) && Guid.TryParse(messageIdStr, out Guid parsedId))
-                    {
-                        messageId = parsedId;
-                    }
+                    messageId = messageIdElement.GetString();
+                }
+
+                // Number of messages in the sender's previous chain (the Double Ratchet header's PN)
+                uint previousChainLength = 0;
+                if (messageData.TryGetValue("previousChainLength", out JsonElement previousChainLengthElement) &&
+                    !previousChainLengthElement.TryGetUInt32(out previousChainLength))
+                {
+                    throw new FormatException("Message has an invalid previousChainLength.");
                 }
 
                 // Create the encrypted message
@@ -272,9 +278,10 @@ namespace LibEmiddle.Messaging.Transport
                     Ciphertext = ciphertext,
                     Nonce = nonce,
                     SenderMessageNumber = (uint)messageNumber,
+                    PreviousChainLength = previousChainLength,
                     SenderDHKey = senderDHKey,
                     Timestamp = timestamp,
-                    MessageId = messageId.ToString(),
+                    MessageId = messageId,
                     SessionId = sessionId
                 };
 

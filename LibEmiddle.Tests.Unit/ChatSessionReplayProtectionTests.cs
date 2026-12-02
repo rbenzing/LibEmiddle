@@ -9,6 +9,7 @@ using LibEmiddle.Messaging.Chat;
 using LibEmiddle.Protocol;
 using LibEmiddle.Abstractions;
 using LibEmiddle.Sessions;
+using Moq;
 
 namespace LibEmiddle.Tests.Unit
 {
@@ -192,6 +193,30 @@ namespace LibEmiddle.Tests.Unit
         }
 
         /// <summary>
+        /// Creates Bob's chat session over a protocol that accepts every message, so that a
+        /// test exercises only the session's own replay tracker.
+        /// </summary>
+        /// <remarks>
+        /// A message without an ID cannot come from <see cref="DoubleRatchetProtocol"/>: it gives
+        /// every message an ID and authenticates it, so removing the ID makes the message fail.
+        /// Another <see cref="IDoubleRatchetProtocol"/> implementation may still produce one,
+        /// and the session must not let it be replayed.
+        /// </remarks>
+        private ChatSession CreateBobSessionAcceptingEveryMessage()
+        {
+            var protocol = new Mock<IDoubleRatchetProtocol>();
+            protocol
+                .Setup(p => p.Decrypt(It.IsAny<DoubleRatchetSession>(), It.IsAny<EncryptedMessage>()))
+                .Returns((DoubleRatchetSession session, EncryptedMessage message) => (session, "decrypted"));
+
+            return new ChatSession(
+                _bobChatSession.GetCryptoSessionState(),
+                _aliceKeyPair.PublicKey,
+                _bobKeyPair.PublicKey,
+                protocol.Object);
+        }
+
+        /// <summary>
         /// Verifies that a message with a null/missing MessageId is deduplicated using the
         /// structural fallback key (SessionId + SenderMessageNumber + Nonce).
         /// </summary>
@@ -199,19 +224,20 @@ namespace LibEmiddle.Tests.Unit
         public async Task DecryptAsync_ReplayedMessageWithNullMessageId_ReturnsNull()
         {
             // Arrange
+            using ChatSession bobSession = CreateBobSessionAcceptingEveryMessage();
             EncryptedMessage encryptedMessage = await _aliceChatSession.EncryptAsync("Null-ID replay test");
             Assert.IsNotNull(encryptedMessage);
 
-            // Strip the MessageId to force fallback key path
+            // A message without an ID takes the fallback key path
             encryptedMessage.MessageId = null;
 
-            string firstResult = await _bobChatSession.DecryptAsync(encryptedMessage);
+            string firstResult = await bobSession.DecryptAsync(encryptedMessage);
             Assert.IsNotNull(firstResult, "First decryption (null MessageId) should succeed.");
 
             // Act — replay with same null MessageId (identical structural content)
             EncryptedMessage replay = encryptedMessage.Clone();
             // replay.MessageId is already null after Clone()
-            string replayResult = await _bobChatSession.DecryptAsync(replay);
+            string replayResult = await bobSession.DecryptAsync(replay);
 
             // Assert
             Assert.IsNull(replayResult, "Structural replay with null MessageId should be rejected.");
@@ -332,6 +358,7 @@ namespace LibEmiddle.Tests.Unit
         public async Task DecryptAsync_EmptyStringMessageId_ReplayRejectedNoCrossCollision()
         {
             // Arrange — encrypt two distinct messages and force both to empty-string MessageId
+            using ChatSession bobSession = CreateBobSessionAcceptingEveryMessage();
             EncryptedMessage msg1 = await _aliceChatSession.EncryptAsync("msg1 empty id");
             EncryptedMessage msg2 = await _aliceChatSession.EncryptAsync("msg2 empty id");
             Assert.IsNotNull(msg1);
@@ -341,15 +368,15 @@ namespace LibEmiddle.Tests.Unit
             msg2.MessageId = string.Empty;
 
             // First decrypt of msg1 should succeed (structural key differs from msg2)
-            string result1 = await _bobChatSession.DecryptAsync(msg1);
+            string result1 = await bobSession.DecryptAsync(msg1);
             Assert.IsNotNull(result1, "First message with empty MessageId should decrypt successfully.");
 
             // Replay of msg1 (identical structure) must be rejected
-            string replay1 = await _bobChatSession.DecryptAsync(msg1.Clone());
+            string replay1 = await bobSession.DecryptAsync(msg1.Clone());
             Assert.IsNull(replay1, "Replay of msg1 (empty MessageId) should be rejected.");
 
             // msg2 has different structure (different nonce, ciphertext) — must NOT be blocked by msg1's entry
-            string result2 = await _bobChatSession.DecryptAsync(msg2);
+            string result2 = await bobSession.DecryptAsync(msg2);
             Assert.IsNotNull(result2, "Second distinct message with empty MessageId should not be blocked by msg1.");
         }
 

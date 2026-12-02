@@ -2,8 +2,10 @@ using System.Security.Cryptography;
 using LibEmiddle.Abstractions;
 using LibEmiddle.Core;
 using LibEmiddle.Crypto;
+using LibEmiddle.Crypto.PostQuantum;
 using LibEmiddle.Domain;
 using LibEmiddle.Domain.Enums;
+using LibEmiddle.Domain.Exceptions;
 using LibEmiddle.KeyManagement;
 using LibEmiddle.Messaging.Group;
 using LibEmiddle.MultiDevice;
@@ -17,26 +19,105 @@ namespace LibEmiddle.API;
 
 public sealed partial class LibEmiddleClient
 {
+    /// <summary>
+    /// Scopes identity key IDs to the configured identity path (or session path as fallback)
+    /// so that multiple clients in the same process don't overwrite each other's keys.
+    /// </summary>
+    private string IdentityKeyScope => _options.IdentityKeyPath
+        ?? _options.SessionStoragePath
+        ?? "default";
+
+    /// <summary>
+    /// Turns the configured key exchange mode into the handshake policy, refusing any
+    /// configuration that could not be honoured.
+    /// </summary>
+    /// <exception cref="LibEmiddleException">
+    /// With <see cref="LibEmiddleErrorCode.UnsupportedConfiguration"/> if the key exchange
+    /// configuration is not implemented or not available on this platform.
+    /// </exception>
+    private X3DHOptions CreateHandshakePolicy()
+    {
+        List<string> errors = _options.GetKeyExchangeErrors();
+        if (errors.Count > 0)
+        {
+            throw new LibEmiddleException(
+                "Unsupported key exchange configuration: " + string.Join(" ", errors),
+                LibEmiddleErrorCode.UnsupportedConfiguration);
+        }
+
+        bool hybrid = _options.KeyExchangeMode == KeyExchangeMode.Hybrid;
+
+        return new X3DHOptions
+        {
+            CipherSuite = hybrid ? CipherSuite.HybridMlKem1024MlDsa87 : CipherSuite.Classical,
+            MinimumProtocolVersion = _options.SecurityPolicy.MinimumProtocolVersion,
+            PostQuantumIdentityKeyPair = hybrid ? LoadOrGeneratePostQuantumIdentityKey() : null
+        };
+    }
+
+    /// <summary>
+    /// Loads this client's long-term ML-DSA-87 identity key, generating and persisting one
+    /// on first use. Only the 32-byte private seed is stored; the public key is derived from it.
+    /// </summary>
+    private KeyPair LoadOrGeneratePostQuantumIdentityKey()
+    {
+        const PostQuantumAlgorithm algorithm = PostQuantumAlgorithm.MlDsa87;
+        string seedKeyId = $"libemiddle:identity:{IdentityKeyScope}:mldsa87:seed";
+
+        try
+        {
+            var seed = _cryptoProvider.RetrieveKeyAsync(seedKeyId).GetAwaiter().GetResult();
+
+            if (seed?.Length == Constants.ML_DSA_87_PRIVATE_SEED_SIZE)
+            {
+                LoggingManager.LogInformation(nameof(LibEmiddleClient), "Loaded existing ML-DSA-87 identity key");
+                return new KeyPair(PostQuantumPrimitives.DeriveSignaturePublicKey(algorithm, seed), seed);
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggingManager.LogWarning(nameof(LibEmiddleClient),
+                $"Failed to load ML-DSA-87 identity key: {ex.Message}. Generating new key.");
+        }
+
+        // Generate and persist a new key pair
+        var keyPair = PostQuantumPrimitives.GenerateSignatureKeyPair(algorithm);
+
+        try
+        {
+            _cryptoProvider.StoreKeyAsync(seedKeyId, keyPair.PrivateKey).GetAwaiter().GetResult();
+            LoggingManager.LogInformation(nameof(LibEmiddleClient), "Generated and persisted new ML-DSA-87 identity key");
+        }
+        catch (Exception ex)
+        {
+            LoggingManager.LogWarning(nameof(LibEmiddleClient),
+                $"Failed to persist ML-DSA-87 identity key: {ex.Message}. Key will be ephemeral this session.");
+        }
+
+        return keyPair;
+    }
+
     private KeyPair LoadOrGenerateIdentityKey()
     {
         // CryptoProvider.RetrieveKeyAsync / StoreKeyAsync are backed by Task.FromResult
         // (synchronous, no SynchronizationContext involved), so .GetResult() is safe here.
-        //
-        // Scope the key ID to the configured identity path (or session path as fallback) so
-        // that multiple clients in the same process don't overwrite each other's keys.
-        string scope = _options.IdentityKeyPath
-            ?? _options.SessionStoragePath
-            ?? "default";
-        string privateKeyId = $"libemiddle:identity:{scope}:private";
-        string publicKeyId  = $"libemiddle:identity:{scope}:public";
+        string privateKeyId = $"libemiddle:identity:{IdentityKeyScope}:private";
+        string publicKeyId  = $"libemiddle:identity:{IdentityKeyScope}:public";
 
         try
         {
             var privateKeyBytes = _cryptoProvider.RetrieveKeyAsync(privateKeyId).GetAwaiter().GetResult();
-            var publicKeyBytes  = _cryptoProvider.RetrieveKeyAsync(publicKeyId).GetAwaiter().GetResult();
 
-            if (privateKeyBytes?.Length == 64 && publicKeyBytes?.Length == 32)
+            if (privateKeyBytes?.Length == Constants.ED25519_PRIVATE_KEY_SIZE)
             {
+                // The private key is the authority: an Ed25519 private key determines its public
+                // key. The separately stored public key is never trusted on its own, because the
+                // two are written one after the other and a failed or interleaved write can
+                // leave a public key on disk that belongs to a different private key. Using
+                // such a pair would make every signature this client produces unverifiable.
+                byte[] publicKeyBytes = Sodium.GetEd25519PublicKey(privateKeyBytes);
+                RepairStoredIdentityPublicKey(publicKeyId, publicKeyBytes);
+
                 LoggingManager.LogInformation(nameof(LibEmiddleClient), "Loaded existing identity key");
                 return new KeyPair { PrivateKey = privateKeyBytes, PublicKey = publicKeyBytes };
             }
@@ -52,9 +133,20 @@ public sealed partial class LibEmiddleClient
 
         try
         {
-            _cryptoProvider.StoreKeyAsync(privateKeyId, keyPair.PrivateKey!).GetAwaiter().GetResult();
-            _cryptoProvider.StoreKeyAsync(publicKeyId,  keyPair.PublicKey!).GetAwaiter().GetResult();
-            LoggingManager.LogInformation(nameof(LibEmiddleClient), "Generated and persisted new identity key");
+            // Store the public key only once the private key is safely stored, so a failed
+            // private-key write cannot leave a public key that has no matching private key.
+            bool stored = _cryptoProvider.StoreKeyAsync(privateKeyId, keyPair.PrivateKey!).GetAwaiter().GetResult()
+                && _cryptoProvider.StoreKeyAsync(publicKeyId, keyPair.PublicKey!).GetAwaiter().GetResult();
+
+            if (stored)
+            {
+                LoggingManager.LogInformation(nameof(LibEmiddleClient), "Generated and persisted new identity key");
+            }
+            else
+            {
+                LoggingManager.LogWarning(nameof(LibEmiddleClient),
+                    "Failed to persist identity key. Key will be ephemeral this session.");
+            }
         }
         catch (Exception ex)
         {
@@ -63,6 +155,30 @@ public sealed partial class LibEmiddleClient
         }
 
         return keyPair;
+    }
+
+    /// <summary>
+    /// Rewrites the stored identity public key if it is missing or does not belong to the
+    /// stored private key. Best effort: the client already holds the correct key in memory.
+    /// </summary>
+    private void RepairStoredIdentityPublicKey(string publicKeyId, byte[] correctPublicKey)
+    {
+        try
+        {
+            var storedPublicKey = _cryptoProvider.RetrieveKeyAsync(publicKeyId).GetAwaiter().GetResult();
+            if (storedPublicKey != null && CryptographicOperations.FixedTimeEquals(storedPublicKey, correctPublicKey))
+                return;
+
+            LoggingManager.LogSecurityEvent(nameof(LibEmiddleClient),
+                "The stored identity public key was missing or did not belong to the stored private key; " +
+                "it has been replaced with the key derived from the private key.");
+            _cryptoProvider.StoreKeyAsync(publicKeyId, correctPublicKey).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            LoggingManager.LogWarning(nameof(LibEmiddleClient),
+                $"Could not repair the stored identity public key: {ex.Message}");
+        }
     }
 
     private IMailboxTransport CreateTransport()

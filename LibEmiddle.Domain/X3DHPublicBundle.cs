@@ -1,4 +1,9 @@
-﻿namespace LibEmiddle.Domain
+﻿using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text.Json.Serialization;
+using LibEmiddle.Domain.Enums;
+
+namespace LibEmiddle.Domain
 {
     /// <summary>
     /// Represents the public components of an X3DH key bundle that can be safely shared
@@ -71,6 +76,41 @@
         public long CreationTimestamp { get; set; }
 
         /// <summary>
+        /// Gets or sets the cipher suite this bundle belongs to. Absent on the wire for
+        /// <see cref="CipherSuite.Classical"/> so classical bundles keep the protocol 2.0 format.
+        /// </summary>
+        /// <remarks>
+        /// For <see cref="CipherSuite.HybridMlKem1024MlDsa87"/> the suite is covered by both
+        /// prekey signatures, so it cannot be changed without invalidating the bundle.
+        /// </remarks>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public CipherSuite CipherSuite { get; set; } = CipherSuite.Classical;
+
+        /// <summary>
+        /// Gets or sets the ML-DSA-87 identity public key (hybrid suite only).
+        /// Together with <see cref="IdentityKey"/> it forms the owner's long-term identity.
+        /// </summary>
+        public byte[]? PostQuantumIdentityKey { get; set; }
+
+        /// <summary>
+        /// Gets or sets the signed ML-KEM-1024 prekey (encapsulation key; hybrid suite only).
+        /// </summary>
+        public byte[]? PostQuantumPreKey { get; set; }
+
+        /// <summary>
+        /// Gets or sets the identifier of <see cref="PostQuantumPreKey"/> (hybrid suite only).
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public uint PostQuantumPreKeyId { get; set; }
+
+        /// <summary>
+        /// Gets or sets the ML-DSA-87 signature over the bundle transcript (hybrid suite only).
+        /// In the hybrid suite <see cref="SignedPreKeySignature"/> is the Ed25519 signature over
+        /// the same transcript, and both must verify.
+        /// </summary>
+        public byte[]? PostQuantumSignature { get; set; }
+
+        /// <summary>
         /// Creates a new instance of the X3DHPublicBundle class.
         /// </summary>
         public X3DHPublicBundle()
@@ -128,10 +168,10 @@
         }
 
         /// <summary>
-        /// Validates that all required fields of the bundle are present and properly formatted
-        /// according to the Signal X3DH specification.
+        /// Validates that all required fields of the bundle are present and properly sized
+        /// for the bundle's <see cref="CipherSuite"/>. Does not verify signatures.
         /// </summary>
-        /// <returns>True if the bundle is valid, false otherwise.</returns>
+        /// <returns>True if the bundle is structurally valid, false otherwise.</returns>
         public bool Validate()
         {
             // Check required public components
@@ -144,13 +184,16 @@
             if (SignedPreKeyId == 0) // Must be greater than 0
                 return false;
 
-            if (SignedPreKeySignature == null || SignedPreKeySignature.Length != 64) // Ed25519 signature is 64 bytes
+            if (SignedPreKeySignature == null || SignedPreKeySignature.Length != Constants.ED25519_SIGNATURE_SIZE)
                 return false;
 
-            // Validate one-time pre-keys if present
-            if (OneTimePreKeys.Count > 0)
+            if (!HasValidSuiteFields())
+                return false;
+
+            // Validate one-time pre-keys if present (a deserialized bundle may carry null lists)
+            if (OneTimePreKeys is { Count: > 0 })
             {
-                if (OneTimePreKeys.Count != OneTimePreKeyIds.Count)
+                if (OneTimePreKeyIds == null || OneTimePreKeys.Count != OneTimePreKeyIds.Count)
                     return false;
 
                 for (int i = 0; i < OneTimePreKeys.Count; i++)
@@ -164,6 +207,46 @@
             }
 
             return true;
+        }
+
+        private bool HasValidSuiteFields() => CipherSuiteFields.AreValidForBundle(
+            CipherSuite, PostQuantumIdentityKey, PostQuantumPreKey, PostQuantumPreKeyId, PostQuantumSignature);
+
+        /// <summary>
+        /// Computes a fingerprint of the owner's complete long-term identity for this suite:
+        /// the Ed25519 identity key and, in the hybrid suite, the ML-DSA-87 identity key.
+        /// </summary>
+        /// <remarks>
+        /// Compare this value out of band (for example as a safety number) to authenticate a
+        /// peer. In the hybrid suite, comparing only <see cref="IdentityKey"/> leaves the
+        /// ML-DSA-87 key unauthenticated, which forfeits protection against an attacker who can
+        /// forge Ed25519 signatures.
+        /// </remarks>
+        /// <returns>The 64-byte SHA-512 fingerprint.</returns>
+        /// <exception cref="InvalidOperationException">Thrown if the bundle is not structurally valid.</exception>
+        public byte[] ComputeIdentityFingerprint()
+        {
+            if (!Validate())
+                throw new InvalidOperationException("Cannot fingerprint an invalid bundle.");
+
+            byte[] postQuantumIdentity = PostQuantumIdentityKey ?? Array.Empty<byte>();
+            byte[] domain = "LibEmiddle-Identity-Fingerprint-v1"u8.ToArray();
+
+            // Each field is length-prefixed so no two different identities can produce the same input.
+            byte[] input = new byte[4 + domain.Length + 1 + 4 + IdentityKey.Length + 4 + postQuantumIdentity.Length];
+            int offset = WriteField(input, 0, domain);
+            input[offset++] = (byte)CipherSuite;
+            offset = WriteField(input, offset, IdentityKey);
+            WriteField(input, offset, postQuantumIdentity);
+
+            return SHA512.HashData(input);
+        }
+
+        private static int WriteField(byte[] destination, int offset, byte[] value)
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(destination.AsSpan(offset, 4), (uint)value.Length);
+            value.CopyTo(destination, offset + 4);
+            return offset + 4 + value.Length;
         }
 
         /// <summary>
@@ -181,7 +264,12 @@
                 OneTimePreKeys = OneTimePreKeys.Select(k => k?.ToArray() ?? Array.Empty<byte>()).ToList(),
                 OneTimePreKeyIds = OneTimePreKeyIds.ToList(),
                 ProtocolVersion = ProtocolVersion,
-                CreationTimestamp = CreationTimestamp
+                CreationTimestamp = CreationTimestamp,
+                CipherSuite = CipherSuite,
+                PostQuantumIdentityKey = PostQuantumIdentityKey?.ToArray(),
+                PostQuantumPreKey = PostQuantumPreKey?.ToArray(),
+                PostQuantumPreKeyId = PostQuantumPreKeyId,
+                PostQuantumSignature = PostQuantumSignature?.ToArray()
             };
 
             return clone;
