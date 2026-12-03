@@ -30,12 +30,14 @@ namespace LibEmiddle.API.Builders
         ISecurityOptionsBuilder AllowInsecureConnections();
 
         /// <summary>
-        /// Enables post-quantum cryptography fallback.
+        /// Not implemented: a client built with this set refuses to start. A client uses
+        /// exactly one cipher suite and never falls back to a weaker one.
         /// </summary>
         ISecurityOptionsBuilder EnablePostQuantumFallback();
 
         /// <summary>
-        /// Sets the key exchange mode.
+        /// Sets the key exchange mode, which fixes the client's cipher suite.
+        /// <see cref="KeyExchangeMode.Hybrid"/> adds ML-KEM-1024 and ML-DSA-87.
         /// </summary>
         /// <param name="mode">Key exchange mode to use.</param>
         ISecurityOptionsBuilder UseKeyExchangeMode(KeyExchangeMode mode);

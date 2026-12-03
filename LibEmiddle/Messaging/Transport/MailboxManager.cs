@@ -2,6 +2,7 @@
 using LibEmiddle.Abstractions;
 using LibEmiddle.Core;
 using LibEmiddle.Domain;
+using LibEmiddle.Sessions;
 using LibEmiddle.Domain.Enums;
 using LibEmiddle.Domain.Exceptions;
 
@@ -152,7 +153,7 @@ namespace LibEmiddle.Messaging.Transport
 
             // Check for suspiciously old messages
             long currentTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (currentTime - message.Timestamp > TimeSpan.FromDays(7).TotalMilliseconds)
+            if (currentTime - message.Timestamp > Constants.MAX_MAILBOX_MESSAGE_AGE_MS)
                 return false;
 
             return true;
@@ -372,40 +373,7 @@ namespace LibEmiddle.Messaging.Transport
             try
             {
                 // Serialize the Double Ratchet session state
-                var dto = new DoubleRatchetSessionDto
-                {
-                    SessionId = session.SessionId,
-                    RootKey = Convert.ToBase64String(session.RootKey),
-                    SenderChainKey = session.SenderChainKey != null ? Convert.ToBase64String(session.SenderChainKey) : null,
-                    ReceiverChainKey = session.ReceiverChainKey != null ? Convert.ToBase64String(session.ReceiverChainKey) : null,
-                    SenderRatchetKeyPair = new KeyPairDto
-                    {
-                        PublicKey = Convert.ToBase64String(session.SenderRatchetKeyPair.PublicKey),
-                        PrivateKey = Convert.ToBase64String(session.SenderRatchetKeyPair.PrivateKey)
-                    },
-                    ReceiverRatchetPublicKey = session.ReceiverRatchetPublicKey != null ?
-                        Convert.ToBase64String(session.ReceiverRatchetPublicKey) : null,
-                    PreviousReceiverRatchetPublicKey = session.PreviousReceiverRatchetPublicKey != null ?
-                        Convert.ToBase64String(session.PreviousReceiverRatchetPublicKey) : null,
-                    SendMessageNumber = session.SendMessageNumber,
-                    ReceiveMessageNumber = session.ReceiveMessageNumber,
-                    SentMessages = session.SentMessages.ToDictionary(
-                        kvp => kvp.Key,
-                        kvp => Convert.ToBase64String(kvp.Value)
-                    ),
-                    SkippedMessageKeys = session.SkippedMessageKeys.ToDictionary(
-                        kvp => new SkippedMessageKeyDto
-                        {
-                            DhPublicKey = Convert.ToBase64String(kvp.Key.DhPublicKey),
-                            MessageNumber = kvp.Key.MessageNumber
-                        },
-                        kvp => Convert.ToBase64String(kvp.Value)
-                    ),
-                    IsInitialized = session.IsInitialized,
-                    CreationTimestamp = session.CreationTimestamp
-                };
-
-                string json = JsonSerialization.Serialize(dto);
+                string json = JsonSerialization.Serialize(DoubleRatchetSessionMapper.ToDto(session));
                 byte[] data = System.Text.Encoding.Default.GetBytes(json);
 
                 // If encryption is requested, encrypt the data
@@ -491,44 +459,7 @@ namespace LibEmiddle.Messaging.Transport
                     return false;
                 }
 
-                // Create the DoubleRatchetSession from DTO
-                var session = new DoubleRatchetSession
-                {
-                    SessionId = dto.SessionId,
-                    RootKey = Convert.FromBase64String(dto.RootKey),
-                    SenderChainKey = dto.SenderChainKey != null ? Convert.FromBase64String(dto.SenderChainKey) : null,
-                    ReceiverChainKey = dto.ReceiverChainKey != null ? Convert.FromBase64String(dto.ReceiverChainKey) : null,
-                    SenderRatchetKeyPair = new KeyPair
-                    {
-                        PublicKey = Convert.FromBase64String(dto.SenderRatchetKeyPair.PublicKey),
-                        PrivateKey = Convert.FromBase64String(dto.SenderRatchetKeyPair.PrivateKey)
-                    },
-                    ReceiverRatchetPublicKey = dto.ReceiverRatchetPublicKey != null ?
-                        Convert.FromBase64String(dto.ReceiverRatchetPublicKey) : null,
-                    PreviousReceiverRatchetPublicKey = dto.PreviousReceiverRatchetPublicKey != null ?
-                        Convert.FromBase64String(dto.PreviousReceiverRatchetPublicKey) : null,
-                    SendMessageNumber = dto.SendMessageNumber,
-                    ReceiveMessageNumber = dto.ReceiveMessageNumber,
-                    SentMessages = new Dictionary<uint, byte[]>(),
-                    SkippedMessageKeys = new Dictionary<SkippedMessageKey, byte[]>(),
-                    IsInitialized = dto.IsInitialized,
-                    CreationTimestamp = dto.CreationTimestamp
-                };
-
-                // Reconstruct the dictionaries
-                foreach (var kvp in dto.SentMessages)
-                {
-                    session.SentMessages[kvp.Key] = Convert.FromBase64String(kvp.Value);
-                }
-
-                foreach (var kvp in dto.SkippedMessageKeys)
-                {
-                    var key = new SkippedMessageKey(
-                        Convert.FromBase64String(kvp.Key.DhPublicKey),
-                        kvp.Key.MessageNumber
-                    );
-                    session.SkippedMessageKeys[key] = Convert.FromBase64String(kvp.Value);
-                }
+                var session = DoubleRatchetSessionMapper.FromDto(dto);
 
                 // Add the session to our dictionary
                 _sessions[recipientId] = session;
@@ -541,44 +472,6 @@ namespace LibEmiddle.Messaging.Transport
                 LoggingManager.LogError(nameof(MailboxManager), $"Failed to import session for {recipientId}: {ex.Message}");
                 return false;
             }
-        }
-
-        /// <summary>
-        /// Gets or creates a session for a contact.
-        /// </summary>
-        private DoubleRatchetSession GetOrCreateSession(string contactId, byte[] contactKey)
-        {
-            if (_sessions.TryGetValue(contactId, out var session))
-            {
-                return session;
-            }
-
-            // Convert to X25519 for key exchange if needed
-            // Copy in the already-X25519 case too: this buffer is local working key material and
-            // must never alias the long-lived identity key pair.
-            byte[] x25519PrivateKey = _identityKeyPair.PrivateKey.Length != Constants.X25519_KEY_SIZE ?
-                Sodium.ConvertEd25519PrivateKeyToX25519(_identityKeyPair.PrivateKey).ToArray() :
-                (byte[])_identityKeyPair.PrivateKey.Clone();
-
-            // Ensure contact key is in X25519 format
-            byte[] contactX25519Key = contactKey.Length != Constants.X25519_KEY_SIZE ?
-                Sodium.ConvertEd25519PublicKeyToX25519(contactKey).ToArray() :
-                (byte[])contactKey.Clone();
-
-            // Perform key exchange  
-            byte[] sharedSecret = Sodium.HkdfDerive(contactX25519Key, x25519PrivateKey);
-
-            // Create a session with a unique ID
-            string sessionId = $"session-{contactId}-{Guid.NewGuid()}";
-
-            // Initialize Double Ratchet
-            DoubleRatchetSession drSession = _doubleRatchetProtocol.InitializeSessionAsSender(sharedSecret,
-                contactX25519Key, sessionId);
-            
-            // Store the session
-            _sessions[contactId] = drSession;
-
-            return drSession;
         }
 
         /// <summary>
@@ -722,10 +615,25 @@ namespace LibEmiddle.Messaging.Transport
         }
 
         /// <summary>
-        /// Sends a delivery or read receipt.
+        /// Sends a delivery or read receipt inside the session already established with the
+        /// original message's sender. Does nothing if there is no such session.
         /// </summary>
+        /// <remarks>
+        /// A receipt must never create a session. Sessions are established only by the
+        /// handshake, which is what authenticates the peer, gives both sides the same keys and
+        /// applies the cipher suite policy. A session invented here would have keys the peer
+        /// cannot derive, so the receipt could never be read.
+        /// </remarks>
         private void SendReceipt(MailboxMessage originalMessage, bool isDeliveryReceipt)
         {
+            string senderId = Convert.ToBase64String(originalMessage.SenderKey);
+            if (!_sessions.TryGetValue(senderId, out DoubleRatchetSession? session))
+            {
+                LoggingManager.LogDebug(nameof(MailboxManager),
+                    $"No established session with the sender of message {originalMessage.Id}; receipt not sent.");
+                return;
+            }
+
             // Create receipt data
             var receiptData = new
             {
@@ -738,8 +646,6 @@ namespace LibEmiddle.Messaging.Transport
             string json = System.Text.Json.JsonSerializer.Serialize(receiptData);
 
             var messageType = isDeliveryReceipt ? MessageType.DeliveryReceipt : MessageType.ReadReceipt;
-            string senderId = Convert.ToBase64String(originalMessage.SenderKey);
-            DoubleRatchetSession session = GetOrCreateSession(senderId, originalMessage.SenderKey);
 
             // Send as a normal message
             SendMessage(originalMessage.SenderKey, json, session, messageType);

@@ -1,4 +1,5 @@
 ﻿using System.Text.Json.Serialization;
+using LibEmiddle.Domain.Enums;
 
 namespace LibEmiddle.Domain
 {
@@ -13,6 +14,12 @@ namespace LibEmiddle.Domain
         /// Gets or sets the unique identifier for this session.
         /// </summary>
         public string SessionId { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Gets or sets the cipher suite fixed at session establishment. It selects the key
+        /// derivation functions for every ratchet step and never changes afterwards.
+        /// </summary>
+        public CipherSuite CipherSuite { get; set; } = CipherSuite.Classical;
 
         /// <summary>
         /// Gets or sets the root key for the Double Ratchet algorithm.
@@ -104,24 +111,30 @@ namespace LibEmiddle.Domain
         /// <summary>
         /// Creates a deep clone of this Double Ratchet session.
         /// </summary>
+        /// <remarks>
+        /// This is the only place session state is copied. Every byte array is copied too:
+        /// a clone that shared one would have it zeroed when the other is cleared.
+        /// </remarks>
         /// <returns>A cloned copy of this session.</returns>
         public DoubleRatchetSession Clone()
         {
             var clone = new DoubleRatchetSession
             {
                 SessionId = SessionId,
+                CipherSuite = CipherSuite,
                 RootKey = RootKey?.ToArray() ?? Array.Empty<byte>(),
                 SenderChainKey = SenderChainKey?.ToArray(),
                 ReceiverChainKey = ReceiverChainKey?.ToArray(),
                 SenderRatchetKeyPair = new KeyPair
                 {
-                    PublicKey = SenderRatchetKeyPair.PublicKey.ToArray(),
-                    PrivateKey = SenderRatchetKeyPair.PrivateKey.ToArray()
+                    PublicKey = SenderRatchetKeyPair.PublicKey?.ToArray() ?? Array.Empty<byte>(),
+                    PrivateKey = SenderRatchetKeyPair.PrivateKey?.ToArray() ?? Array.Empty<byte>()
                 },
                 ReceiverRatchetPublicKey = ReceiverRatchetPublicKey?.ToArray(),
                 PreviousReceiverRatchetPublicKey = PreviousReceiverRatchetPublicKey?.ToArray(),
                 SendMessageNumber = SendMessageNumber,
                 ReceiveMessageNumber = ReceiveMessageNumber,
+                PreviousSendChainLength = PreviousSendChainLength,
                 IsInitialized = IsInitialized,
                 CreationTimestamp = CreationTimestamp
             };

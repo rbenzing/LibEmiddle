@@ -1,137 +1,89 @@
 name: Release
 
+# Releases the version that is already on main.
+#
+# The version is never chosen here. Every pull request that changes shipped code raises
+# <VersionPrefix> in Directory.Build.props and adds the matching CHANGELOG.md section (the
+# version-check job in dotnet.yml enforces it), so by the time this workflow runs the
+# version, its changelog entry and the code all arrived together through review. This
+# workflow builds that commit, tags it and publishes the packages.
+
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version to release (e.g., 2.0.1)'
-        required: true
-        type: string
-      branch:
-        description: 'Branch to release from'
-        required: true
-        default: 'main'
-        type: choice
-        options:
-          - main
-          - legacy-1.0
-          - experimental
-      release_type:
-        description: 'Type of release'
-        required: true
-        default: 'minor'
-        type: choice
-        options:
-          - major
-          - minor
-          - patch
-          - hotfix
+
+permissions:
+  contents: read
 
 jobs:
-  validate:
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.validate.outputs.version }}
-      
-    steps:
-    - name: Validate inputs
-      id: validate
-      run: |
-        VERSION="${{ github.event.inputs.version }}"
-        BRANCH="${{ github.event.inputs.branch }}"
-        
-        # Validate version format
-        if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$ ]]; then
-          echo "Invalid version format: $VERSION"
-          exit 1
-        fi
-        
-        # Validate branch compatibility
-        if [[ $BRANCH == "legacy-1.0" && ! $VERSION =~ ^1\. ]]; then
-          echo "Legacy branch must use 1.x.x versions"
-          exit 1
-        elif [[ $BRANCH == "main" && ! $VERSION =~ ^2\. ]]; then
-          echo "Main branch must use 2.x.x versions"
-          exit 1
-        fi
-        
-        echo "version=$VERSION" >> $GITHUB_OUTPUT
-
   release:
-    needs: validate
+    if: github.ref == 'refs/heads/main'
     permissions:
-      contents: write
+      contents: write      # push the tag and create the release
       packages: write
+      id-token: write      # signing identity for the attestations
+      attestations: write  # storing the attestations
     runs-on: ubuntu-latest
-    
+
     steps:
     - uses: actions/checkout@v4
       with:
-        ref: ${{ github.event.inputs.branch }}
         fetch-depth: 0
-        token: ${{ secrets.GITHUB_TOKEN }}
-    
+        fetch-tags: true
+
+    - name: Check the version is ready to release
+      run: bash .github/scripts/check-version.sh release
+
+    - name: Read version
+      id: version
+      run: |
+        VERSION=$(sed -n 's|.*<VersionPrefix>\(.*\)</VersionPrefix>.*|\1|p' Directory.Build.props | head -1)
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+        echo "Releasing version: $VERSION"
+
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
-      # SDK version read from global.json
+      with:
+        # Both target frameworks are built and tested.
+        dotnet-version: |
+          8.0.x
+          10.0.x
 
-    - name: Update version files
-      run: |
-        VERSION="${{ needs.validate.outputs.version }}"
-        BRANCH="${{ github.event.inputs.branch }}"
-        
-        # Update Directory.Build.props
-        sed -i "s/<VersionPrefix>.*<\/VersionPrefix>/<VersionPrefix>$VERSION<\/VersionPrefix>/" Directory.Build.props
-        
-        # Update LibEmiddle.csproj
-        sed -i "s/<Version>.*<\/Version>/<Version>$VERSION<\/Version>/" LibEmiddle/LibEmiddle.csproj
-        
-        # Update protocol version if major version change
-        if [[ "${{ github.event.inputs.release_type }}" == "major" ]]; then
-          MAJOR_VERSION=$(echo $VERSION | cut -d. -f1)
-          sed -i "s/public const int MAJOR_VERSION = .*/public const int MAJOR_VERSION = $MAJOR_VERSION;/" LibEmiddle.Domain/Constants/ProtocolVersion.cs
-        fi
-    
     - name: Build and test
       run: |
         dotnet restore
         dotnet build --configuration Release
         dotnet test --configuration Release --verbosity normal
-    
+
     - name: Create NuGet packages
       run: |
         dotnet pack --configuration Release --output ./packages
-    
-    - name: Commit version changes
+
+    - name: Checksums, SBOM and build provenance
+      uses: ./.github/actions/attest-packages
+      with:
+        packages-dir: ./packages
+
+    - name: Extract changelog for this version
+      run: |
+        VERSION="${{ steps.version.outputs.version }}"
+        awk -v heading="## [$VERSION]" 'index($0, heading) == 1 {found=1; next} found && /^## \[/ {exit} found {print}' CHANGELOG.md > release_notes.md
+
+    - name: Create and push tag
       run: |
         git config --local user.email "action@github.com"
         git config --local user.name "GitHub Action"
-        git add .
-        git commit -m "Release version ${{ needs.validate.outputs.version }}" || exit 0
-        git push
-    
-    - name: Create and push tag
-      run: |
-        git tag -a "v${{ needs.validate.outputs.version }}" -m "Release version ${{ needs.validate.outputs.version }}"
-        git push origin "v${{ needs.validate.outputs.version }}"
-    
+        git tag -a "v${{ steps.version.outputs.version }}" -m "Release version ${{ steps.version.outputs.version }}"
+        git push origin "v${{ steps.version.outputs.version }}"
+
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v2
       with:
-        tag_name: v${{ needs.validate.outputs.version }}
-        name: v${{ needs.validate.outputs.version }}
-        body: |
-          ## Release v${{ needs.validate.outputs.version }}
-
-          ### Installation
-          ```
-          dotnet add package LibEmiddle --version ${{ needs.validate.outputs.version }}
-          ```
-
-          ### Branch: ${{ github.event.inputs.branch }}
-          ### Type: ${{ github.event.inputs.release_type }}
+        tag_name: v${{ steps.version.outputs.version }}
+        name: v${{ steps.version.outputs.version }}
+        body_path: release_notes.md
         draft: false
-        prerelease: ${{ contains(needs.validate.outputs.version, '-') }}
-        files: ./packages/*.nupkg
+        prerelease: false
+        files: |
+          ./packages/*.nupkg
+          ./packages/SHA512SUMS
+          ./packages/*.cdx.json

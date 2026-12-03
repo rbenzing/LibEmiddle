@@ -5,7 +5,198 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.0.0] - 2026-12-02
+
+Major release: the 1:1 wire protocol and parts of the public API change incompatibly.
+**A 3.0 client and a 2.x client cannot exchange 1:1 messages.** Upgrade both ends of a
+conversation together.
+
+### Breaking
+
+- **Protocol 3.0: message headers are authenticated.** A 1:1 message's header (session ID,
+  ratchet key, message number, previous chain length, timestamp and message ID) is now bound
+  to its ciphertext as AES-GCM associated data, as the Double Ratchet specification requires.
+  Previously the header was not authenticated at all. Changing it made most messages fail,
+  but not all: lowering the message number of the message the receiver expected next still
+  decrypted, moved the receiver's counter backwards while its key chain moved forwards, and
+  left the session unable to read anything sent afterwards. One altered message could
+  permanently break a session. A previous chain length, timestamp or message ID changed in
+  transit was accepted without any error.
+
+  What this means when upgrading:
+  - A 2.x peer is refused with a stated reason instead of failing to decrypt: its key
+    bundles do not validate (`ProtocolVersion` must be 3.x; a bundle with no version is
+    rejected) and its key exchange messages are ignored with a logged warning.
+  - Sessions stored by 2.x are still loaded. They work again once both peers run 3.0;
+    messages in transit during the upgrade cannot be read.
+  - Device sync messages carry the protocol version too, so linked devices must be upgraded
+    together.
+  - Code that changes `SessionId`, `SenderDHKey`, `SenderMessageNumber`,
+    `PreviousChainLength`, `Timestamp` or `MessageId` of an `EncryptedMessage` after
+    encrypting it now produces a message that is rejected. Transports must deliver these
+    fields exactly as produced.
+- **Session IDs are derived from the handshake.** Both parties compute the same ID from the
+  two identity keys and the initiator's ephemeral key. Before, each side invented its own,
+  and since a message is rejected unless its session ID matches, a session created through
+  `LibEmiddleClient` on one machine could never be read by a `LibEmiddleClient` on another.
+  `ProtocolAdapter.PrepareSenderSessionAsync` and `PrepareReceiverSessionAsync` take the
+  session ID as an optional argument now; leave it out to get the derived ID.
+- **`ILibEmiddleClient` has two new members**, `CreateKeyExchangeMessage` and the
+  `ChatSessionEstablished` event. Implementations of the interface must add them.
+- **A message timestamped more than 5 minutes ahead of the receiver's clock is rejected.**
+  `DoubleRatchetProtocol.Decrypt` allowed one hour, while `EncryptedMessage.IsValid()` and
+  the documented rule allowed five minutes. Both now use `Constants.MAX_CLOCK_SKEW_MS`. A
+  peer whose clock runs more than five minutes fast can no longer be read until its clock is
+  corrected. Old messages are unaffected: there is no lower bound.
+- **`GetPublicKeyBundleAsync` returns the client's one current bundle** instead of creating a
+  new bundle on every call. Its argument only matters when a bundle has to be created.
+  `CreateLocalKeyBundleAsync` still creates a new bundle, and now replaces the stored one.
+- **`SecurityPolicy.MinimumProtocolVersion` defaults to `"3.0"`**, and `"2.x"` values no
+  longer admit 2.x peers, because protocol 2 is not supported.
+- The renames and removals listed under *Renamed* and *Removed* below.
+
+### Added
+
+- **Hybrid post-quantum key exchange (`KeyExchangeMode.Hybrid`), opt-in.** 1:1 sessions can
+  now be established with X25519 combined with ML-KEM-1024 (FIPS 203), following Signal's
+  PQXDH design. Prekeys are signed with both Ed25519 and ML-DSA-87 (FIPS 204), and the
+  handshake and Double Ratchet derive keys with HKDF-SHA-512. A session key stays secret
+  unless both X25519 and ML-KEM-1024 are broken. Requires ML-KEM and ML-DSA from the
+  operating system (a recent Windows 11 or Windows Server 2025 build, or OpenSSL 3.5 or
+  later). It does not make group, device or transport signatures quantum-resistant; see
+  `Documentation/Cryptographic-Inventory.md` for exactly what is and is not covered.
+- **Cipher suites.** `CipherSuite` identifies the algorithms of a bundle, handshake and
+  session. A client uses exactly one suite and nothing is negotiated, so a session cannot
+  be downgraded. Hybrid clients only establish sessions with other hybrid clients.
+- **`X3DHPublicBundle.ComputeIdentityFingerprint()`** for comparing a peer's identity out
+  of band. In hybrid mode it covers the ML-DSA-87 identity key as well as the Ed25519 key.
+- **Real ML-KEM and ML-DSA behind `IPostQuantumCrypto`** for ML-KEM-512/768/1024 and
+  ML-DSA-44/65/87, backed by the operating system's cryptographic library.
+- **`Documentation/Cryptographic-Inventory.md`**: every algorithm in use, its post-quantum
+  status, the design decisions, and the remaining gaps in priority order.
+- **Build provenance and SBOM for release packages** in the CI workflows.
+- **`LibEmiddleClient.CreateKeyExchangeMessage(session)`** builds the key exchange message
+  for a session the client opened, to be delivered to the recipient and passed to its
+  `ProcessKeyExchangeMessageAsync`. There was no supported way to produce this message.
+- **The client's own key bundle is kept in key storage.** The prekeys a client publishes
+  survive a restart, so a key exchange message that was sent while the client was offline
+  can still be answered. A used one-time prekey's private key is destroyed, in memory and at
+  rest, and the prekey is no longer included in the published bundle.
+- **Key exchange messages that arrive through the transport are answered automatically.**
+  The client creates the session and raises the new `ChatSessionEstablished` event with it.
+  Subscribe to the session's `MessageReceived` event in the handler to receive what the peer
+  sends; the handler completes before the peer's next message is processed.
+- **A replaced key bundle is still answered for a limited time.** A peer may have fetched a
+  bundle before it was replaced, and its key exchange message may wait in a mailbox for days.
+  The replaced bundle is retired and kept, in key storage too, until 14 days after it was
+  created (the 7 days a peer will accept it for, plus the 7 days a message may wait). Its
+  private keys are then destroyed. At most 8 retired bundles are kept.
+- **The published bundle is rotated.** `GetPublicKeyBundleAsync` replaces a bundle that is
+  more than 6 days old, before peers start refusing it at 7 days.
+- **`DoubleRatchetProtocol` accepts a `TimeProvider`.**
+- **`X3DHKeyBundle.RemoveOneTimePreKeyPrivate`.**
+- **A version check for pull requests** (`.github/scripts/check-version.sh`, run by the
+  `version-check` job). See `VERSIONING.md`.
+
+### Changed
+
+- **`SecurityPolicy.MinimumProtocolVersion` is now enforced.** Bundles and the client's own
+  configuration are checked against it. It must be `major.minor` and no newer than the
+  library's protocol version (3.0); a client configured with anything else
+  refuses to start. `LibEmiddleClientBuilder.CreateForProduction` previously set it to
+  `"2.5"`, a package version rather than a protocol version, and now uses the current
+  protocol version. In the classical suite the peer's version is not signed, so there the
+  check guards against misconfiguration, not against an attacker.
+- **`ProtocolVersion.IsCompatible` no longer accepts a newer major version** than the
+  library implements.
+- **Key bundles carrying fields their suite does not use are rejected**, as are bundles of
+  a different suite than the client's.
+- **`PostQuantumOptions` defaults** to ML-KEM-1024 with no fallback algorithms.
+- **The package license metadata is `AGPL-3.0-or-later` for all three packages.**
+  `LibEmiddle.Domain` and `LibEmiddle.Abstractions` previously declared MIT, contradicting
+  the repository's LICENSE file. The package version now comes only from
+  `Directory.Build.props`; `LibEmiddle.csproj` carried a stale `2.6.2`.
+
+- **Diagnostics no longer contact a third party.** The network health check requested
+  `https://www.google.com` whenever a diagnostic report was generated, telling a third party
+  that the library was in use and from which address. It now opens a TCP connection to the
+  client's own configured server, and makes no network check when no server is configured.
+  `LibEmiddleDiagnostics` takes the server endpoint as a constructor argument.
+- **Releases are versioned in the pull request that makes the change.** `release.yml` no
+  longer chooses a version or commits to `main`; it tags and publishes the version already
+  there. The repository has a single long-lived branch, `main`.
+
+### Removed
+
+- **`PostQuantumCryptoStub`.** It returned random bytes for every operation and its
+  `VerifyAsync` returned `true` for any signature of the right length.
+  `PostQuantumCryptoFactory` now returns a working implementation or throws.
+- **`PostQuantumCryptoFactory.CreateWithCustomAlgorithms`**, which ignored its argument.
+- **`SecurityPolicyOptions.KeyExchangeMode` and `SecurityPolicyOptions.EnablePostQuantumFallback`.**
+  They duplicated the properties of the same name on `LibEmiddleClientOptions` and nothing
+  read them. The builder's `UseKeyExchangeMode` and `EnablePostQuantumFallback` now set the
+  `LibEmiddleClientOptions` properties.
+
+### Fixed
+
+- **A key exchange mode that was not in effect was silently accepted.**
+  `KeyExchangeMode.Hybrid` and `KeyExchangeMode.PostQuantum` passed validation but every
+  session was classical. `Hybrid` is now implemented; `PostQuantum`,
+  `EnablePostQuantumFallback`, and `Hybrid` on a platform without ML-KEM/ML-DSA make the
+  client constructor throw `LibEmiddleException` (`UnsupportedConfiguration`).
+- **Receipts for a sender with no established session were encrypted under keys the sender
+  could never derive.** `MailboxManager` invented a session from an HKDF over the sender's
+  public key salted with the local private key, which is not a key agreement. Receipts are
+  now sent only inside an existing session.
+- **Stored keys on non-Windows platforms were wrapped with a key derived from the machine
+  name and user name**, which are not secrets. They are now wrapped with a random master
+  key in `~/.libemiddle/master.key`, readable only by its owner. Existing data is still
+  read and is re-protected on first use.
+- **A partially written identity could become permanent.** The identity private and public
+  keys are stored separately; if only the public key was rewritten, the client loaded a
+  mismatched pair and nothing it signed could be verified. The public key is now always
+  derived from the private key and the stored copy repaired.
+- **Concurrent readers of a stored key locked each other out**, and the failed read was
+  treated as "no key stored".
+- **`LibEmiddleDiagnostics.Dispose()` always threw** (`ChannelClosedException`), and its
+  report always claimed `KeyExchangeMode.Classical` regardless of configuration.
+- **`LibEmiddleClient` could not answer a key exchange.** `GetPublicKeyBundleAsync` and
+  `ProcessKeyExchangeMessageAsync` each created a fresh key bundle, so an incoming handshake
+  was always processed with private keys unrelated to the public prekeys the peer had used,
+  and key agreement failed every time. Both now use the client's one stored bundle.
+- **Messages arriving through the transport were mishandled in three ways.** A key exchange
+  message was handed to the chat-message path, which could do nothing with it. Messages were
+  dispatched concurrently, so a chat message could be looked up before the key exchange ahead
+  of it had created its session, and was then dropped. And a chat message that was decrypted
+  had its text discarded: nothing delivered it to the application. Messages are now routed
+  one at a time in arrival order, key exchanges are answered, and decrypted text is delivered
+  through the session's `MessageReceived` event.
+- **Two deliveries of the same key exchange message could both be answered**, if they were
+  processed at the same moment. Handshakes are now answered one at a time.
+- **About one session in eight was silently never saved.** Session IDs embedded part of a
+  Base64 key, and an ID containing `/` was refused by the session store as a path traversal
+  attempt; the failure was only logged. Session IDs are now hexadecimal.
+- **A repeated key exchange message replaced the live session.** Processing the same
+  handshake again (redelivery by the transport, or a replay) pointed the sender's routing at
+  a new session in its initial state, which could not read the peer's next messages. A
+  handshake whose session already exists is now ignored.
+- **The previous send-chain length was lost whenever a session was saved, exported or
+  cloned.** After a restart, the next message told the peer that the previous chain had been
+  empty, so the peer discarded the keys of messages still in transit and could never read
+  them. The field was missing from all five copies of the session-copying code; saving,
+  export and cloning now share one mapping and one clone.
+- **`SecureWebSocketClient` did not transmit the previous chain length**, re-stamped the
+  timestamp after encryption and re-formatted the message ID on receipt.
+- **Session export failed for a session holding skipped message keys**, because they were
+  written as a JSON object keyed by an object. They are written as a list, as session
+  persistence already did.
+
+### Renamed
+
+- **`PostQuantumAlgorithm` members now use the FIPS names**: `Kyber512/768/1024` are
+  `MlKem512/768/1024` and `Dilithium2/3/5` are `MlDsa44/65/87`. The numeric values are
+  unchanged. The standardized algorithms are not interoperable with the earlier Kyber and
+  Dilithium submissions the old names referred to.
 
 ## [2.8.0] - 2026-09-15
 

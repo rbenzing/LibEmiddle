@@ -1,165 +1,114 @@
-# LibEmiddle Versioning Strategy
+# LibEmiddle Versioning
 
-## Overview
+LibEmiddle follows [Semantic Versioning](https://semver.org/). This document says how a
+version is chosen, where it is written down, and what CI checks. The checks are implemented
+in [`.github/scripts/check-version.sh`](.github/scripts/check-version.sh).
 
-LibEmiddle follows [Semantic Versioning (SemVer)](https://semver.org/) with a structured branching strategy to maintain multiple versions and ensure backward compatibility.
+## The rule
 
-## Version Format
+**A pull request that changes shipped code raises the version, in the same pull request.**
 
-**MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]**
+"Shipped code" is anything that ends up in a published package: `LibEmiddle/`,
+`LibEmiddle.Domain/`, `LibEmiddle.Abstractions/`, `runtimes/`, `Directory.Build.props`,
+`Directory.Build.targets` and `Directory.Packages.props`. A pull request that only touches
+tests, documentation or CI needs no new version.
 
-- **MAJOR**: Breaking changes to the public API or protocol
-- **MINOR**: New features that are backward compatible
-- **PATCH**: Bug fixes that are backward compatible
-- **PRERELEASE**: Optional pre-release identifiers (alpha, beta, rc)
-- **BUILD**: Optional build metadata
+So the version on `main` always names the code on `main`, and the changelog entry is written
+by the person who made the change, while they still remember what it does.
 
-## Branching Strategy
+## Choosing the version
 
-### Main Branches
+**MAJOR.MINOR.PATCH**, raised by exactly one step from the version on `main`:
 
-1. **`main`** - Current stable release (v2.x.x)
-   - Contains the latest stable version
-   - All releases are tagged from this branch
-   - Protected branch requiring PR reviews
+| Raise | When | Example |
+|---|---|---|
+| **MAJOR** | A change that breaks callers or peers: a public type or member removed, renamed or changed in meaning; or a wire-format change that stops old and new versions exchanging messages. | 2.8.0 → 3.0.0 |
+| **MINOR** | New functionality that existing callers and peers are unaffected by. | 3.0.0 → 3.1.0 |
+| **PATCH** | A fix that changes no public API and no wire format. | 3.0.0 → 3.0.1 |
 
-2. **`legacy-1.0`** - Legacy version 1.x maintenance
-   - Contains version 1.x.x codebase
-   - Only receives critical security fixes and bug fixes
-   - No new features
+A security fix follows the same table. If fixing a vulnerability breaks the wire format, it
+is a major release; say so prominently in the changelog rather than hiding it in a minor.
 
-3. **`experimental`** - Development branch (future v3.x.x)
-   - Integration branch for new features and experimental work
-   - Base branch for feature branches
-   - Merged to main when ready for release
+## Where the version is written
 
-### Supporting Branches
+| What | Where | Notes |
+|---|---|---|
+| Package version | `<VersionPrefix>` in [`Directory.Build.props`](Directory.Build.props) | The only place. No project file sets a version. |
+| Release notes | A `## [x.y.z] - YYYY-MM-DD` section in [`CHANGELOG.md`](CHANGELOG.md) | Must be the newest section. Do not leave entries under `[Unreleased]`. |
+| Protocol version | [`ProtocolVersion.cs`](LibEmiddle.Domain/Constants/ProtocolVersion.cs) | See below. |
 
-- **`feature/*`** - New features
-- **`bugfix/*`** - Bug fixes
-- **`hotfix/*`** - Critical fixes for production
-- **`release/*`** - Release preparation
+In the changelog, put anything that breaks callers or peers under a `### Breaking` or
+`### Removed` heading. CI treats either heading as a statement that the release is major.
 
-## Version Management
+## Protocol version
 
-### Current Versions
+The wire protocol has its own version, `MAJOR_VERSION.MINOR_VERSION` in `ProtocolVersion.cs`.
+It is sent in key bundles, key exchange messages and device messages, and a peer on another
+protocol major version is refused.
 
-- **Main Branch**: v2.0.0+ (Current stable)
-- **Legacy Branch**: v1.x.x (Maintenance only)
+- Raise the protocol **major** version when old and new peers can no longer exchange
+  messages, and set `MIN_SUPPORTED_MAJOR_VERSION` to the oldest protocol the new code can
+  still talk to. This requires a package **major** release.
+- Raise the protocol **minor** version for an addition old peers can ignore. This requires
+  at least a package **minor** release.
+- The two numbers are otherwise independent: most package releases leave the protocol
+  version alone.
 
-### Protocol Versioning
+| Package | Protocol | |
+|---|---|---|
+| 3.x | 3.0 | Authenticated message headers; session ID derived from the handshake. |
+| 2.x | 2.0 | Not interoperable with 3.x. |
 
-The protocol version is managed separately in `LibEmiddle.Domain/Constants/ProtocolVersion.cs`:
+## What CI checks
 
-```csharp
-public static class ProtocolVersion
-{
-    public const int MAJOR_VERSION = 2;
-    public const int MINOR_VERSION = 0;
-    public const string? LEGACY_VERSION = "1.0";
-}
-```
+On every pull request to `main`, the `version-check` job fails unless:
 
-### Package Versioning
+1. If shipped code changed, `<VersionPrefix>` is higher than on `main`.
+2. The new version is the next patch, minor or major version. Skipping one is an error.
+3. That version has not already been tagged.
+4. `CHANGELOG.md` has a section for the new version, it is the newest section, and nothing
+   is left under `[Unreleased]`.
+5. If that section has a `### Breaking` or `### Removed` heading, the release is major.
+6. If the protocol major version changed, the release is major; if the protocol version
+   changed at all, the release is not a patch.
+7. No `.csproj` file sets a version of its own.
 
-Version numbers are centrally managed in:
-- `Directory.Build.props` - Global version prefix
-- Individual `.csproj` files - Project-specific versions
+To run the same check before pushing:
 
-## Release Process
-
-### Major Releases (Breaking Changes)
-
-1. Create `release/vX.0.0` branch from `experimental`
-2. Update version numbers in all relevant files
-3. Update protocol version if needed
-4. Run full test suite
-5. Create PR to `main`
-6. Tag release after merge
-7. Create new legacy branch for previous major version
-
-### Minor Releases (New Features)
-
-1. Create `release/vX.Y.0` branch from `experimental`
-2. Update version numbers
-3. Run full test suite
-4. Create PR to `main`
-5. Tag release after merge
-
-### Patch Releases (Bug Fixes)
-
-1. Create `hotfix/vX.Y.Z` branch from `main`
-2. Fix the issue
-3. Update version numbers
-4. Create PR to `main`
-5. Tag release after merge
-6. Cherry-pick to `experimental` if needed
-
-### Legacy Maintenance
-
-1. Create `hotfix/legacy-1.0-vX.Y.Z` branch from `legacy-1.0`
-2. Apply critical fixes only
-3. Update version numbers
-4. Create PR to `legacy-1.0`
-5. Tag release after merge
-
-## CI/CD Integration
-
-### Automated Versioning
-
-- Version numbers are automatically incremented based on branch patterns
-- Pre-release versions for feature branches
-- Stable versions for main branch releases
-
-### Build Triggers
-
-- **Main**: Full build, test, and package
-- **Legacy-1.0**: Security and critical fixes only
-- **Experimental**: Continuous integration builds
-- **Feature branches**: PR validation builds
-
-## Migration Guidelines
-
-### From v1.x to v2.x
-
-- Review breaking changes in CHANGELOG.md
-- Update protocol handling for new version
-- Test compatibility with existing data
-- Follow migration guide in documentation
-
-### Backward Compatibility
-
-- v2.x can read v1.x protocol messages (with limitations)
-- v1.x cannot read v2.x protocol messages
-- Data migration tools provided for major version upgrades
-
-## Version Support Policy
-
-| Version | Status | Support Level | End of Life |
-|---------|--------|---------------|-------------|
-| 2.x.x   | Current | Full support | TBD |
-| 1.x.x   | Legacy  | Security fixes only | 2025-12-31 |
-
-## Tools and Commands
-
-### Check Current Version
 ```bash
-git describe --tags --abbrev=0
+bash .github/scripts/check-version.sh pr origin/main
 ```
 
-### Create Release Tag
-```bash
-git tag -a v2.0.0 -m "Release version 2.0.0"
-git push origin v2.0.0
-```
+CI cannot tell whether a change *is* breaking; it can only hold you to what the changelog
+says. Rule 5 works because reviewers read the changelog entry.
 
-### Switch to Legacy Branch
-```bash
-git checkout legacy-1.0
-```
+## Releasing
 
-## References
+A release publishes the version that is already on `main`. Nothing is edited at release time.
 
-- [Semantic Versioning](https://semver.org/)
-- [Git Flow](https://nvie.com/posts/a-successful-git-branching-model/)
-- [GitHub Flow](https://guides.github.com/introduction/flow/)
+1. Merge the pull request. `main` now carries the new version and its changelog entry.
+2. Run the **Release** workflow (`release.yml`) from `main`. It checks that the version has
+   a changelog entry and has not been released, builds and tests, packs, attests the
+   packages, tags the commit `vX.Y.Z` and creates the GitHub release with the changelog
+   entry as its notes.
+
+Pushing a `vX.Y.Z` tag by hand does the same through `dotnet.yml`. The tag must name the
+`<VersionPrefix>` of the tagged commit, or the workflow fails.
+
+## Branches
+
+`main` is the only long-lived branch. Work happens on short-lived branches that are merged
+by pull request and deleted.
+
+An older major version that needs a fix is branched from its last tag when the need arises
+(for example `git switch -c release/2.8 v2.8.0`), fixed, tagged from that branch and the
+branch deleted. Earlier versions of this document described permanent `legacy-1.0` and
+`experimental` branches; they are no longer used.
+
+## Supported versions
+
+| Version | Status |
+|---|---|
+| 3.x | Current. |
+| 2.x | Superseded. Not interoperable with 3.x; upgrade. |
+| 1.x | Unsupported. |

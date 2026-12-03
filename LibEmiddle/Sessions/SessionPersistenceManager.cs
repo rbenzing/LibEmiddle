@@ -26,10 +26,7 @@ namespace LibEmiddle.Sessions
             _cryptoProvider = cryptoProvider ?? throw new ArgumentNullException(nameof(cryptoProvider));
 
             // Default path is in the local application data
-            _storagePath = storagePath ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LibEmiddle",
-                "Sessions");
+            _storagePath = storagePath ?? StoragePaths.Sessions;
 
             // Ensure the storage directory exists
             Directory.CreateDirectory(_storagePath);
@@ -586,110 +583,16 @@ namespace LibEmiddle.Sessions
             return Path.Combine(_storagePath, $"bundle-{b64}.bundle");
         }
 
-        private string SerializeDoubleRatchetSession(DoubleRatchetSession session)
-        {
-            // Convert sensitive byte arrays to Base64 for serialization
-            var dto = new DoubleRatchetSessionDto
-            {
-                SessionId = session.SessionId,
-                RootKey = Convert.ToBase64String(session.RootKey),
-                SenderChainKey = session.SenderChainKey != null ? Convert.ToBase64String(session.SenderChainKey) : null,
-                ReceiverChainKey = session.ReceiverChainKey != null ? Convert.ToBase64String(session.ReceiverChainKey) : null,
-                SenderRatchetKeyPair = new KeyPairDto
-                {
-                    PublicKey = Convert.ToBase64String(session.SenderRatchetKeyPair.PublicKey),
-                    PrivateKey = Convert.ToBase64String(session.SenderRatchetKeyPair.PrivateKey)
-                },
-                ReceiverRatchetPublicKey = session.ReceiverRatchetPublicKey != null ?
-                    Convert.ToBase64String(session.ReceiverRatchetPublicKey) : null,
-                PreviousReceiverRatchetPublicKey = session.PreviousReceiverRatchetPublicKey != null ?
-                    Convert.ToBase64String(session.PreviousReceiverRatchetPublicKey) : null,
-                SendMessageNumber = session.SendMessageNumber,
-                ReceiveMessageNumber = session.ReceiveMessageNumber,
-                SentMessages = session.SentMessages.ToDictionary(
-                    kvp => kvp.Key,
-                    kvp => Convert.ToBase64String(kvp.Value)
-                ),
-                // Convert SkippedMessageKeys to a list to avoid JSON serialization issues with complex dictionary keys
-                SkippedMessageKeys = new Dictionary<SkippedMessageKeyDto, string>(),
-                SkippedMessageKeysList = session.SkippedMessageKeys.Select(kvp => new SkippedMessageKeyEntryDto
-                {
-                    Key = new SkippedMessageKeyDto
-                    {
-                        DhPublicKey = Convert.ToBase64String(kvp.Key.DhPublicKey),
-                        MessageNumber = kvp.Key.MessageNumber
-                    },
-                    Value = Convert.ToBase64String(kvp.Value)
-                }).ToList(),
-                IsInitialized = session.IsInitialized,
-                CreationTimestamp = session.CreationTimestamp
-            };
+        private static string SerializeDoubleRatchetSession(DoubleRatchetSession session) =>
+            JsonSerialization.Serialize(DoubleRatchetSessionMapper.ToDto(session));
 
-            return JsonSerialization.Serialize(dto);
-        }
-
-        private DoubleRatchetSession DeserializeDoubleRatchetSession(string json)
+        private static DoubleRatchetSession DeserializeDoubleRatchetSession(string json)
         {
             var dto = JsonSerialization.Deserialize<DoubleRatchetSessionDto>(json);
             if (dto == null)
                 throw new InvalidDataException("Failed to deserialize Double Ratchet session");
 
-            // Convert Base64 strings back to byte arrays
-            var session = new DoubleRatchetSession
-            {
-                SessionId = dto.SessionId,
-                RootKey = Convert.FromBase64String(dto.RootKey),
-                SenderChainKey = dto.SenderChainKey != null ? Convert.FromBase64String(dto.SenderChainKey) : null,
-                ReceiverChainKey = dto.ReceiverChainKey != null ? Convert.FromBase64String(dto.ReceiverChainKey) : null,
-                SenderRatchetKeyPair = new KeyPair
-                {
-                    PublicKey = Convert.FromBase64String(dto.SenderRatchetKeyPair.PublicKey),
-                    PrivateKey = Convert.FromBase64String(dto.SenderRatchetKeyPair.PrivateKey)
-                },
-                ReceiverRatchetPublicKey = dto.ReceiverRatchetPublicKey != null ?
-                    Convert.FromBase64String(dto.ReceiverRatchetPublicKey) : null,
-                PreviousReceiverRatchetPublicKey = dto.PreviousReceiverRatchetPublicKey != null ?
-                    Convert.FromBase64String(dto.PreviousReceiverRatchetPublicKey) : null,
-                SendMessageNumber = dto.SendMessageNumber,
-                ReceiveMessageNumber = dto.ReceiveMessageNumber,
-                SentMessages = new Dictionary<uint, byte[]>(),
-                SkippedMessageKeys = new Dictionary<SkippedMessageKey, byte[]>(),
-                IsInitialized = dto.IsInitialized,
-                CreationTimestamp = dto.CreationTimestamp
-            };
-
-            // Reconstruct the dictionaries
-            foreach (var kvp in dto.SentMessages)
-            {
-                session.SentMessages[kvp.Key] = Convert.FromBase64String(kvp.Value);
-            }
-
-            // Handle skipped message keys - prefer the list format, fall back to dictionary
-            if (dto.SkippedMessageKeysList != null && dto.SkippedMessageKeysList.Count > 0)
-            {
-                foreach (var entry in dto.SkippedMessageKeysList)
-                {
-                    var key = new SkippedMessageKey(
-                        Convert.FromBase64String(entry.Key.DhPublicKey),
-                        entry.Key.MessageNumber
-                    );
-                    session.SkippedMessageKeys[key] = Convert.FromBase64String(entry.Value);
-                }
-            }
-            else
-            {
-                // Fallback to dictionary format for backward compatibility
-                foreach (var kvp in dto.SkippedMessageKeys)
-                {
-                    var key = new SkippedMessageKey(
-                        Convert.FromBase64String(kvp.Key.DhPublicKey),
-                        kvp.Key.MessageNumber
-                    );
-                    session.SkippedMessageKeys[key] = Convert.FromBase64String(kvp.Value);
-                }
-            }
-
-            return session;
+            return DoubleRatchetSessionMapper.FromDto(dto);
         }
 
         #endregion

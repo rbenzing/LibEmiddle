@@ -192,11 +192,16 @@ public sealed class LibEmiddleClientOptions
     /// Gets or sets the cryptographic key exchange mode to use.
     /// Defaults to Classical for backward compatibility.
     /// </summary>
+    /// <remarks>
+    /// The mode fixes the client's cipher suite. <see cref="Domain.Enums.KeyExchangeMode.Hybrid"/>
+    /// adds ML-KEM-1024 and ML-DSA-87; a hybrid client only establishes sessions with other
+    /// hybrid clients. The client refuses to start in a mode it cannot honour.
+    /// </remarks>
     public KeyExchangeMode KeyExchangeMode { get; set; } = KeyExchangeMode.Classical;
 
     /// <summary>
-    /// Gets or sets whether to enable post-quantum cryptography fallback.
-    /// When enabled, the system will attempt to use hybrid crypto when available.
+    /// Not implemented, and rejected when the client starts if set to true. A client uses
+    /// exactly one cipher suite; falling back to a weaker one is a downgrade.
     /// </summary>
     public bool EnablePostQuantumFallback { get; set; } = false;
 
@@ -208,7 +213,8 @@ public sealed class LibEmiddleClientOptions
 
     /// <summary>
     /// Gets or sets the post-quantum cryptography configuration.
-    /// Only used when KeyExchangeMode is Hybrid or PostQuantum.
+    /// Only valid when KeyExchangeMode is Hybrid, and it cannot change the session
+    /// algorithms: the hybrid suite always uses ML-KEM-1024 and ML-DSA-87.
     /// </summary>
     public PostQuantumOptions? PostQuantumOptions { get; set; } = null;
 
@@ -247,6 +253,64 @@ public sealed class LibEmiddleClientOptions
     /// Provides centralized configuration for multi-device features.
     /// </summary>
     public MultiDeviceOptions MultiDeviceOptions { get; set; } = new();
+
+    /// <summary>
+    /// Returns the reasons the key exchange configuration cannot be honoured, empty if it can.
+    /// </summary>
+    /// <remarks>
+    /// The client refuses to start when this is not empty. A key exchange setting that is
+    /// accepted but not in effect would leave a caller believing a session is protected
+    /// against quantum attack when it is not, so every such setting is an error.
+    /// </remarks>
+    public List<string> GetKeyExchangeErrors()
+    {
+        var errors = new List<string>();
+
+        switch (KeyExchangeMode)
+        {
+            case KeyExchangeMode.Classical:
+                break;
+
+            case KeyExchangeMode.Hybrid:
+                if (!Crypto.PostQuantum.PostQuantumPrimitives.IsSupported)
+                {
+                    errors.Add("KeyExchangeMode.Hybrid is unavailable: " +
+                        Crypto.PostQuantum.PostQuantumPrimitives.UnsupportedPlatformMessage);
+                }
+                break;
+
+            case KeyExchangeMode.PostQuantum:
+                errors.Add("KeyExchangeMode.PostQuantum is not implemented. Use KeyExchangeMode.Hybrid, " +
+                    "which combines X25519 with ML-KEM-1024.");
+                break;
+
+            default:
+                errors.Add($"Unknown KeyExchangeMode: {KeyExchangeMode}");
+                break;
+        }
+
+        if (EnablePostQuantumFallback)
+        {
+            errors.Add("EnablePostQuantumFallback is not implemented. A client uses exactly one cipher suite " +
+                "and never falls back to another, because a fallback is a downgrade an attacker could force.");
+        }
+
+        if (PostQuantumOptions != null)
+        {
+            if (KeyExchangeMode == KeyExchangeMode.Classical)
+            {
+                errors.Add("PostQuantumOptions requires KeyExchangeMode to be Hybrid");
+            }
+            else if (PostQuantumOptions.PreferredAlgorithm != PostQuantumAlgorithm.MlKem1024 ||
+                     PostQuantumOptions.FallbackAlgorithms.Count > 0)
+            {
+                errors.Add("PostQuantumOptions cannot change the session algorithms: KeyExchangeMode.Hybrid always " +
+                    "uses ML-KEM-1024 and ML-DSA-87. Set PreferredAlgorithm to MlKem1024 with no FallbackAlgorithms.");
+            }
+        }
+
+        return errors;
+    }
 
     /// <summary>
     /// Validates the configuration options and returns any validation errors.
@@ -373,15 +437,7 @@ public sealed class LibEmiddleClientOptions
         }
 
         // Validate feature dependencies
-        if (EnablePostQuantumFallback && KeyExchangeMode == KeyExchangeMode.Classical)
-        {
-            errors.Add("EnablePostQuantumFallback requires KeyExchangeMode to be Hybrid or PostQuantum");
-        }
-
-        if (PostQuantumOptions != null && KeyExchangeMode == KeyExchangeMode.Classical)
-        {
-            errors.Add("PostQuantumOptions requires KeyExchangeMode to be Hybrid or PostQuantum");
-        }
+        errors.AddRange(GetKeyExchangeErrors());
 
         if (WebRTCOptions != null && TransportType != TransportType.WebRTC)
         {
@@ -636,9 +692,10 @@ public sealed class SecurityPolicyOptions
     public bool RequireMessageAuthentication { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the minimum allowed protocol version.
+    /// Gets or sets the minimum allowed protocol version, as <c>"major.minor"</c>. Defaults to
+    /// the oldest version this library can interoperate with.
     /// </summary>
-    public string MinimumProtocolVersion { get; set; } = "2.0";
+    public string MinimumProtocolVersion { get; set; } = $"{ProtocolVersion.MIN_SUPPORTED_MAJOR_VERSION}.0";
 
     /// <summary>
     /// Gets or sets whether to allow insecure connections (HTTP instead of HTTPS).
@@ -651,17 +708,6 @@ public sealed class SecurityPolicyOptions
     public long MaxClockSkewMs { get; set; } = 300000; // 5 minutes
 
     /// <summary>
-    /// Gets or sets whether to enable post-quantum cryptography fallback (v2.5).
-    /// When enabled, the system will attempt to use hybrid crypto when available.
-    /// </summary>
-    public bool EnablePostQuantumFallback { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the cryptographic key exchange mode to use (v2.5).
-    /// </summary>
-    public KeyExchangeMode KeyExchangeMode { get; set; } = KeyExchangeMode.Classical;
-
-    /// <summary>
     /// Validates the security policy options.
     /// </summary>
     public List<string> Validate()
@@ -671,6 +717,12 @@ public sealed class SecurityPolicyOptions
         if (string.IsNullOrEmpty(MinimumProtocolVersion))
         {
             errors.Add("MinimumProtocolVersion cannot be empty");
+        }
+        else if (!ProtocolVersion.TryParse(MinimumProtocolVersion, out int major, out int minor) ||
+                 !ProtocolVersion.MeetsMinimum(ProtocolVersion.MAJOR_VERSION, ProtocolVersion.MINOR_VERSION, major, minor))
+        {
+            errors.Add("MinimumProtocolVersion must be 'major.minor' and no newer than this library's protocol " +
+                $"version {ProtocolVersion.MAJOR_VERSION}.{ProtocolVersion.MINOR_VERSION}");
         }
 
         if (MaxClockSkewMs < 60000 || MaxClockSkewMs > 3600000)
@@ -692,9 +744,7 @@ public sealed class SecurityPolicyOptions
             RequireMessageAuthentication = RequireMessageAuthentication,
             MinimumProtocolVersion = MinimumProtocolVersion,
             AllowInsecureConnections = AllowInsecureConnections,
-            MaxClockSkewMs = MaxClockSkewMs,
-            EnablePostQuantumFallback = EnablePostQuantumFallback,
-            KeyExchangeMode = KeyExchangeMode
+            MaxClockSkewMs = MaxClockSkewMs
         };
     }
 }

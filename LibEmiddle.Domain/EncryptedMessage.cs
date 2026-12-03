@@ -116,7 +116,7 @@ namespace LibEmiddle.Domain
 
             // Check timestamp (should not be in the future with some tolerance for clock skew)
             long currentTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (Timestamp > currentTime + 5 * 60 * 1000) // 5 minutes tolerance for clock skew
+            if (Timestamp > currentTime + Constants.MAX_CLOCK_SKEW_MS)
                 return false;
 
             return true;

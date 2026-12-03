@@ -49,10 +49,7 @@ internal sealed class DeviceStorage : IDisposable
     {
         _cryptoProvider = cryptoProvider ?? throw new ArgumentNullException(nameof(cryptoProvider));
 
-        string directory = storagePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LibEmiddle",
-            "Devices");
+        string directory = storagePath ?? StoragePaths.Devices;
 
         Directory.CreateDirectory(directory);
         _filePath = Path.Combine(directory, "linked-devices.enc");
