@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **libsodium is updated from 1.0.20 to 1.0.22**, both the `libsodium` package dependency and
+  the Windows binaries shipped in `runtimes/`. Every libsodium function the library calls is
+  present in the new binaries and the full test suite passes against them. The update brings
+  upstream's security fix to `crypto_core_ed25519_is_valid_point()`, which the library uses to
+  validate Ed25519 public keys. The library still starts on libsodium 1.0.20 or later; it
+  needs nothing that 1.0.22 adds. The hybrid handshake continues to take ML-KEM-1024 and
+  ML-DSA-87 from the operating system: libsodium 1.0.22 has ML-KEM-768 only.
 - **The README describes the library as it is.** Most of its samples called methods and set
   options that do not exist, and it presented unimplemented features as available. Every
   sample has been rewritten against the real API and run. It now says which client options
