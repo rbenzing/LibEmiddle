@@ -189,17 +189,9 @@ public sealed partial class LibEmiddleClient
         try
         {
             // The handshake was made against prekeys this client published, so it can only be
-            // answered with the private half of those same prekeys.
-            var keyBundle = await _sessionManager.GetLocalKeyBundleAsync();
-            if (keyBundle == null)
-            {
-                LoggingManager.LogWarning(nameof(LibEmiddleClient),
-                    "Received a key exchange message, but this client has not published a key bundle.");
-                return null;
-            }
-
-            var session = await _sessionManager.ProcessKeyExchangeMessageAsync(
-                mailboxMessage, keyBundle, options);
+            // answered with the private half of those same prekeys. The session manager picks
+            // the bundle they belong to: the current one, or one that has since been replaced.
+            var session = await _sessionManager.ProcessKeyExchangeMessageAsync(mailboxMessage, options);
 
             if (session != null)
             {
@@ -304,11 +296,23 @@ public sealed partial class LibEmiddleClient
     /// </summary>
     /// <param name="encryptedMessage">The encrypted message to process</param>
     /// <returns>The decrypted message content, or null if no matching session was found</returns>
-    public async Task<string?> ProcessChatMessageAsync(EncryptedMessage encryptedMessage)
+    public Task<string?> ProcessChatMessageAsync(EncryptedMessage encryptedMessage) =>
+        ProcessChatMessageAsync(encryptedMessage, raiseSessionEvent: false);
+
+    /// <param name="encryptedMessage">The encrypted message to process</param>
+    /// <param name="raiseSessionEvent">
+    /// Whether the session's <c>MessageReceived</c> event is raised for the decrypted message.
+    /// A caller that passed the message in gets the text back and needs no event; a message
+    /// that arrived through the transport has no caller, so the event is how its text is delivered.
+    /// </param>
+    private async Task<string?> ProcessChatMessageAsync(EncryptedMessage encryptedMessage, bool raiseSessionEvent)
     {
         ThrowIfDisposed();
         EnsureInitialized();
         ArgumentNullException.ThrowIfNull(encryptedMessage);
+
+        static Task<string?> Decrypt(IChatSession chatSession, EncryptedMessage message, bool raiseEvent) =>
+            raiseEvent ? chatSession.ProcessIncomingMessageAsync(message) : chatSession.DecryptAsync(message);
 
         try
         {
@@ -323,7 +327,7 @@ public sealed partial class LibEmiddleClient
                         var session = await _sessionManager.GetSessionAsync(sessionId);
                         if (session is IChatSession chatSession)
                         {
-                            var decrypted = await chatSession.DecryptAsync(encryptedMessage);
+                            var decrypted = await Decrypt(chatSession, encryptedMessage, raiseSessionEvent);
                             if (decrypted != null)
                             {
                                 LoggingManager.LogInformation(nameof(LibEmiddleClient),
@@ -379,7 +383,7 @@ public sealed partial class LibEmiddleClient
                         string? decryptedMessage = null;
                         try
                         {
-                            decryptedMessage = await chatSession.DecryptAsync(encryptedMessage);
+                            decryptedMessage = await Decrypt(chatSession, encryptedMessage, raiseSessionEvent);
                         }
                         catch (Exception ex)
                         {

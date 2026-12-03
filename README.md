@@ -112,6 +112,10 @@ EncryptedMessage message = await aliceSession.EncryptAsync("Hello Bob!");
 string text = await bob.ProcessChatMessageAsync(message);
 ```
 
+When the messages travel through the client's transport instead, Bob does not call
+`ProcessKeyExchangeMessageAsync` or `ProcessChatMessageAsync` himself: see
+[Receiving Messages](#receiving-messages).
+
 Deliver the `EncryptedMessage` exactly as produced: its header is authenticated, so a field
 changed on the way makes the message fail to decrypt.
 
@@ -279,13 +283,22 @@ await client.InitializeAsync();
 ### Receiving Messages
 
 ```csharp
-// Listen for incoming messages
+// A peer opened a session with us: its key exchange message arrived and was answered.
+// Subscribe here to receive what the peer sends. This handler completes before the peer's
+// first message is processed, so nothing is missed.
+client.ChatSessionEstablished += (sender, established) =>
+{
+    established.Session.MessageReceived += (session, message) =>
+    {
+        Console.WriteLine($"From: {Convert.ToBase64String(message.SenderKey)[..8]}...");
+        Console.WriteLine($"Message: {message.Message}");
+    };
+};
+
+// Every message that arrives, still encrypted (for bookkeeping such as read receipts).
+// Messages are decrypted and routed to their session automatically; do not decrypt them here.
 client.MessageReceived += async (sender, args) =>
 {
-    Console.WriteLine($"From: {Convert.ToBase64String(args.Message.SenderKey)[..8]}...");
-    Console.WriteLine($"Message: {args.DecryptedContent}");
-
-    // Optionally mark as read
     await client.MarkMessageAsReadAsync(args.Message.Id);
 };
 
@@ -626,10 +639,19 @@ your transport or application re-stamps a timestamp or assigns its own message I
 will be rejected.
 
 **Key bundles — publish once.** `GetPublicKeyBundleAsync()` now returns the client's one current
-bundle, kept across restarts, instead of creating a new one per call. A recipient answers a
-handshake with `ProcessKeyExchangeMessageAsync()`; the initiator produces the message to send
-with the new `CreateKeyExchangeMessage(session)`. See
+bundle, kept across restarts, instead of creating a new one per call. It is replaced
+automatically after 6 days, and a replaced bundle is still answered until 14 days after it was
+created. A recipient answers a handshake with `ProcessKeyExchangeMessageAsync()`; the initiator
+produces the message to send with the new `CreateKeyExchangeMessage(session)`. See
 [Individual Chat Sessions](#-individual-chat-sessions).
+
+**Receiving — key exchanges are answered for you.** A key exchange message that arrives through
+the transport now creates the session and raises `ChatSessionEstablished`. An application that
+answers key exchanges itself in its `MessageReceived` handler keeps working; the session is not
+created twice.
+
+**Clocks.** A message timestamped more than 5 minutes ahead of the receiver's clock is rejected
+(it was one hour).
 
 **API.** `PostQuantumAlgorithm` members use the FIPS names (`MlKem1024`, `MlDsa87`, ...).
 `PostQuantumCryptoStub`, `PostQuantumCryptoFactory.CreateWithCustomAlgorithms` and the two

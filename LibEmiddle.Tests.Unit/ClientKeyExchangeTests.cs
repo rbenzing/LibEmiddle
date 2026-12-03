@@ -246,13 +246,13 @@ namespace LibEmiddle.Tests.Unit
             uint usedId = ((ChatSession)aliceSession).InitialMessageData.RecipientOneTimePreKeyId.Value;
 
             X3DHKeyBundle before = LocalKeyBundleSerializer.Deserialize(
-                await new CryptoProvider().RetrieveKeyAsync(storedBundleId), bobIdentityPrivateKey);
+                await new CryptoProvider().RetrieveKeyAsync(storedBundleId), bobIdentityPrivateKey).Value.Current;
             Assert.IsNotNull(before.GetOneTimePreKeyPrivate(usedId), "The prekey is stored until it is used.");
 
             Assert.IsNotNull(await bob.ProcessKeyExchangeMessageAsync(keyExchange));
 
             X3DHKeyBundle after = LocalKeyBundleSerializer.Deserialize(
-                await new CryptoProvider().RetrieveKeyAsync(storedBundleId), bobIdentityPrivateKey);
+                await new CryptoProvider().RetrieveKeyAsync(storedBundleId), bobIdentityPrivateKey).Value.Current;
             CollectionAssert.DoesNotContain(after.OneTimePreKeyIds, usedId);
             Assert.AreEqual(before.OneTimePreKeyIds.Count - 1, after.OneTimePreKeyIds.Count,
                 "Only the used prekey is removed.");

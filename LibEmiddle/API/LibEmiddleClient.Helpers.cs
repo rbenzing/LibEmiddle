@@ -217,10 +217,34 @@ public sealed partial class LibEmiddleClient
             LoggingManager.LogError(nameof(LibEmiddleClient), $"Error notifying MessageReceived subscribers for message {e.Message.Id}: {ex.Message}");
         }
 
-        // Route the incoming message to the appropriate processing path.
-        // Each case is fire-and-forget; errors are logged and swallowed so that
-        // one bad message never stops the polling loop.
-        _ = RouteIncomingMailboxMessageAsync(e.Message);
+        // Queue the message for routing. Routing is not started here: messages are routed
+        // strictly in the order they arrived, by RouteIncomingMailboxMessagesAsync.
+        try
+        {
+            if (!_incomingMessages.Writer.TryWrite(e.Message))
+            {
+                // The queue is full, or the client is being disposed. Waiting here holds the
+                // polling loop back until routing has caught up.
+                _incomingMessages.Writer.WriteAsync(e.Message).AsTask().GetAwaiter().GetResult();
+            }
+        }
+        catch (System.Threading.Channels.ChannelClosedException)
+        {
+            LoggingManager.LogDebug(nameof(LibEmiddleClient),
+                $"Message {e.Message.Id} arrived while the client was being disposed and was not routed");
+        }
+    }
+
+    /// <summary>
+    /// Routes queued messages one at a time until the client is disposed.
+    /// </summary>
+    private async Task RouteIncomingMailboxMessagesAsync()
+    {
+        await foreach (MailboxMessage message in _incomingMessages.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            // Never throws: one bad message must not stop the messages behind it.
+            await RouteIncomingMailboxMessageAsync(message).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -236,8 +260,11 @@ public sealed partial class LibEmiddleClient
             switch (message.Type)
             {
                 case MessageType.Chat:
-                case MessageType.KeyExchange:
                     await RouteChatMessageAsync(message);
+                    break;
+
+                case MessageType.KeyExchange:
+                    await RouteKeyExchangeMessageAsync(message);
                     break;
 
                 case MessageType.GroupChat:
@@ -274,13 +301,43 @@ public sealed partial class LibEmiddleClient
     }
 
     /// <summary>
-    /// Routes a chat-type mailbox message to <see cref="ProcessChatMessageAsync"/>.
+    /// Answers a key exchange message, creating the chat session on this side, and tells the
+    /// application about the new session.
+    /// </summary>
+    private async Task RouteKeyExchangeMessageAsync(MailboxMessage message)
+    {
+        IChatSession? session = await ProcessKeyExchangeMessageAsync(message);
+        if (session == null)
+        {
+            // Already answered (the application did it, or the message was delivered twice),
+            // or not answerable. ProcessKeyExchangeMessageAsync logged which.
+            LoggingManager.LogDebug(nameof(LibEmiddleClient),
+                $"Key exchange message {message.Id} did not create a session");
+            return;
+        }
+
+        // Raised here, in the routing loop, and not on another thread: the handler has to
+        // finish subscribing to the session before the peer's first message is routed.
+        try
+        {
+            ChatSessionEstablished?.Invoke(this, new ChatSessionEstablishedEventArgs(session));
+        }
+        catch (Exception ex)
+        {
+            LoggingManager.LogError(nameof(LibEmiddleClient),
+                $"Error notifying ChatSessionEstablished subscribers for session {session.SessionId}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Routes a chat-type mailbox message to its session. The decrypted text is delivered
+    /// through the session's <c>MessageReceived</c> event.
     /// </summary>
     private async Task RouteChatMessageAsync(MailboxMessage message)
     {
         try
         {
-            var result = await ProcessChatMessageAsync(message.EncryptedPayload);
+            var result = await ProcessChatMessageAsync(message.EncryptedPayload, raiseSessionEvent: true);
             if (result != null)
             {
                 LoggingManager.LogDebug(nameof(LibEmiddleClient),

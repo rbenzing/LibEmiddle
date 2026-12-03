@@ -91,7 +91,8 @@ All public-facing interfaces live here: `IChatSession`, `IGroupSession`, `IDoubl
 - One copy of session state: `DoubleRatchetSession.Clone()` is the only place a session is copied and `Sessions/DoubleRatchetSessionMapper.cs` the only place it is converted to or from its DTO. A new field goes in both, and `RatchetSessionStateTests` fails until it does
 - Never change a message header after encryption: `SessionId`, `SenderDHKey`, `SenderMessageNumber`, `PreviousChainLength`, `Timestamp` and `MessageId` are authenticated with the ciphertext (`Protocol/MessageHeaderEncoding.cs`). A transport must deliver them exactly as produced
 - Session IDs come from the handshake: `Protocol/HandshakeSessionId.cs` gives both parties the same ID. Never invent one per side; a message whose session ID does not match is rejected
-- One local key bundle per identity: `SessionManager.GetLocalPublicKeyBundleAsync()` returns the stored bundle. Creating a new bundle makes every prekey already handed to peers unanswerable
+- One published key bundle per identity: `SessionManager.GetLocalPublicKeyBundleAsync()` returns the stored bundle and rotates it after 6 days. A replaced bundle is retired, not discarded, and stays answerable until `Constants.RETIRED_PREKEY_RETENTION_MS` after its creation; never drop one earlier, and never keep one longer
+- Incoming transport messages are routed one at a time, in arrival order (`LibEmiddleClient.RouteIncomingMailboxMessagesAsync`): a key exchange must have created its session before the chat message behind it is looked up. Never dispatch them concurrently
 - Default storage locations come from `Core/StoragePaths.cs` only. The test assembly redirects it, so no test reads or writes the real user profile
 - Keep `Documentation/Cryptographic-Inventory.md` current: any change that adds, removes or changes an algorithm updates it in the same change
 
