@@ -157,5 +157,20 @@ namespace LibEmiddle.Domain
         /// Default number of days until key rotation (6 days)
         /// </summary>
         public const long SIGNED_PREKEY_ROTATION_MS = 6L * 24 * 60 * 60 * 1000;
+
+        /// <summary>
+        /// How long a message may wait in a mailbox before the recipient refuses it (7 days)
+        /// </summary>
+        public const long MAX_MAILBOX_MESSAGE_AGE_MS = 7L * 24 * 60 * 60 * 1000;
+
+        /// <summary>
+        /// How long after its creation a key bundle that is no longer published can still be
+        /// answered (14 days). A peer may start a handshake against a bundle until the bundle
+        /// is <see cref="SIGNED_PREKEY_MAX_AGE_MS"/> old, and that handshake may then wait in a
+        /// mailbox for <see cref="MAX_MAILBOX_MESSAGE_AGE_MS"/>. After both have passed no
+        /// legitimate handshake against the bundle can still arrive, and its private keys are
+        /// destroyed.
+        /// </summary>
+        public const long RETIRED_PREKEY_RETENTION_MS = SIGNED_PREKEY_MAX_AGE_MS + MAX_MAILBOX_MESSAGE_AGE_MS;
     }
 }

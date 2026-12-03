@@ -41,8 +41,13 @@ conversation together.
   `LibEmiddleClient` on one machine could never be read by a `LibEmiddleClient` on another.
   `ProtocolAdapter.PrepareSenderSessionAsync` and `PrepareReceiverSessionAsync` take the
   session ID as an optional argument now; leave it out to get the derived ID.
-- **`ILibEmiddleClient` has a new member, `CreateKeyExchangeMessage`.** Implementations of
-  the interface must add it.
+- **`ILibEmiddleClient` has two new members**, `CreateKeyExchangeMessage` and the
+  `ChatSessionEstablished` event. Implementations of the interface must add them.
+- **A message timestamped more than 5 minutes ahead of the receiver's clock is rejected.**
+  `DoubleRatchetProtocol.Decrypt` allowed one hour, while `EncryptedMessage.IsValid()` and
+  the documented rule allowed five minutes. Both now use `Constants.MAX_CLOCK_SKEW_MS`. A
+  peer whose clock runs more than five minutes fast can no longer be read until its clock is
+  corrected. Old messages are unaffected: there is no lower bound.
 - **`GetPublicKeyBundleAsync` returns the client's one current bundle** instead of creating a
   new bundle on every call. Its argument only matters when a bundle has to be created.
   `CreateLocalKeyBundleAsync` still creates a new bundle, and now replaces the stored one.
@@ -77,6 +82,18 @@ conversation together.
   survive a restart, so a key exchange message that was sent while the client was offline
   can still be answered. A used one-time prekey's private key is destroyed, in memory and at
   rest, and the prekey is no longer included in the published bundle.
+- **Key exchange messages that arrive through the transport are answered automatically.**
+  The client creates the session and raises the new `ChatSessionEstablished` event with it.
+  Subscribe to the session's `MessageReceived` event in the handler to receive what the peer
+  sends; the handler completes before the peer's next message is processed.
+- **A replaced key bundle is still answered for a limited time.** A peer may have fetched a
+  bundle before it was replaced, and its key exchange message may wait in a mailbox for days.
+  The replaced bundle is retired and kept, in key storage too, until 14 days after it was
+  created (the 7 days a peer will accept it for, plus the 7 days a message may wait). Its
+  private keys are then destroyed. At most 8 retired bundles are kept.
+- **The published bundle is rotated.** `GetPublicKeyBundleAsync` replaces a bundle that is
+  more than 6 days old, before peers start refusing it at 7 days.
+- **`DoubleRatchetProtocol` accepts a `TimeProvider`.**
 - **`X3DHKeyBundle.RemoveOneTimePreKeyPrivate`.**
 - **A version check for pull requests** (`.github/scripts/check-version.sh`, run by the
   `version-check` job). See `VERSIONING.md`.
@@ -147,6 +164,15 @@ conversation together.
   `ProcessKeyExchangeMessageAsync` each created a fresh key bundle, so an incoming handshake
   was always processed with private keys unrelated to the public prekeys the peer had used,
   and key agreement failed every time. Both now use the client's one stored bundle.
+- **Messages arriving through the transport were mishandled in three ways.** A key exchange
+  message was handed to the chat-message path, which could do nothing with it. Messages were
+  dispatched concurrently, so a chat message could be looked up before the key exchange ahead
+  of it had created its session, and was then dropped. And a chat message that was decrypted
+  had its text discarded: nothing delivered it to the application. Messages are now routed
+  one at a time in arrival order, key exchanges are answered, and decrypted text is delivered
+  through the session's `MessageReceived` event.
+- **Two deliveries of the same key exchange message could both be answered**, if they were
+  processed at the same moment. Handshakes are now answered one at a time.
 - **About one session in eight was silently never saved.** Session IDs embedded part of a
   Base64 key, and an ID containing `/` was refused by the session store as a path traversal
   attempt; the failure was only logged. Session IDs are now hexadecimal.

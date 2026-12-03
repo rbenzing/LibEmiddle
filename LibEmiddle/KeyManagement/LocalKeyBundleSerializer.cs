@@ -5,25 +5,92 @@ using LibEmiddle.Domain;
 namespace LibEmiddle.KeyManagement
 {
     /// <summary>
-    /// Converts a client's own X3DH key bundle, including its private prekeys, to and from the
-    /// bytes kept in key storage. The prekeys a client publishes must outlive the process:
+    /// Converts a client's own X3DH key bundles, including their private prekeys, to and from
+    /// the bytes kept in key storage. The prekeys a client publishes must outlive the process:
     /// a mailbox delivers key exchange messages to a client that was offline when they were sent.
     /// </summary>
     /// <remarks>
-    /// The identity private key is not written; it is stored once, as the identity, and is
-    /// supplied again on load. A one-time prekey is written only while its private key still
-    /// exists, so a used one-time prekey is not kept at rest.
+    /// What is stored is the bundle the client currently publishes and the bundles it has
+    /// retired but can still be asked to answer. The identity private key is not written; it
+    /// is stored once, as the identity, and is supplied again on load. A one-time prekey is
+    /// written only while its private key still exists, so a used one-time prekey is not kept
+    /// at rest.
     /// </remarks>
     internal static class LocalKeyBundleSerializer
     {
         /// <summary>
-        /// Serializes <paramref name="bundle"/>. The caller owns the returned buffer and must
+        /// Serializes the client's key bundles. The caller owns the returned buffer and must
         /// clear it with <see cref="SecureMemory.SecureClear(byte[])"/>.
         /// </summary>
-        public static byte[] Serialize(X3DHKeyBundle bundle)
+        /// <param name="current">The bundle the client publishes, if it has one.</param>
+        /// <param name="retired">Bundles that were replaced but may still be answered.</param>
+        public static byte[] Serialize(X3DHKeyBundle? current, IEnumerable<X3DHKeyBundle> retired)
         {
-            ArgumentNullException.ThrowIfNull(bundle);
+            ArgumentNullException.ThrowIfNull(retired);
 
+            var stored = new StoredBundles
+            {
+                Current = current != null ? ToStored(current) : null,
+                Retired = retired.Select(ToStored).ToList()
+            };
+
+            try
+            {
+                return JsonSerializer.SerializeToUtf8Bytes(stored, JsonSerialization.DefaultOptions);
+            }
+            finally
+            {
+                stored.Clear();
+            }
+        }
+
+        /// <summary>
+        /// Rebuilds the bundles from <see cref="Serialize"/> output.
+        /// </summary>
+        /// <param name="data">The stored bytes.</param>
+        /// <param name="identityPrivateKey">The Ed25519 identity private key the bundles belong to.</param>
+        /// <returns>
+        /// The bundles, or null if <paramref name="data"/> is not a stored set of bundles. A
+        /// bundle that is incomplete is left out.
+        /// </returns>
+        public static (X3DHKeyBundle? Current, List<X3DHKeyBundle> Retired)? Deserialize(
+            ReadOnlySpan<byte> data, byte[] identityPrivateKey)
+        {
+            ArgumentNullException.ThrowIfNull(identityPrivateKey);
+
+            StoredBundles? stored = null;
+            try
+            {
+                stored = JsonSerializer.Deserialize<StoredBundles>(data, JsonSerialization.DefaultOptions);
+                if (stored == null)
+                    return null;
+
+                X3DHKeyBundle? current = stored.Current != null ? FromStored(stored.Current, identityPrivateKey) : null;
+                var retired = new List<X3DHKeyBundle>();
+                foreach (StoredBundle retiredBundle in stored.Retired)
+                {
+                    if (FromStored(retiredBundle, identityPrivateKey) is { } bundle)
+                        retired.Add(bundle);
+                }
+
+                return (current, retired);
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException)
+            {
+                // Not a stored set of bundles (wrong format, wrong key sizes). The caller decides
+                // what unreadable data means; nothing here is secret.
+                LoggingManager.LogWarning(nameof(LocalKeyBundleSerializer),
+                    $"Stored key bundles could not be read: {ex.GetType().Name}");
+                return null;
+            }
+            finally
+            {
+                stored?.Clear();
+            }
+        }
+
+        private static StoredBundle ToStored(X3DHKeyBundle bundle)
+        {
             X3DHPublicBundle publicBundle = bundle.ToPublicBundle();
             var stored = new StoredBundle
             {
@@ -51,77 +118,59 @@ namespace LibEmiddle.KeyManagement
                 });
             }
 
-            try
-            {
-                return JsonSerializer.SerializeToUtf8Bytes(stored, JsonSerialization.DefaultOptions);
-            }
-            finally
-            {
-                stored.Clear();
-            }
+            return stored;
         }
 
-        /// <summary>
-        /// Rebuilds a bundle from <see cref="Serialize"/> output.
-        /// </summary>
-        /// <param name="data">The stored bytes.</param>
-        /// <param name="identityPrivateKey">The Ed25519 identity private key the bundle belongs to.</param>
-        /// <returns>The bundle, or null if <paramref name="data"/> is not a complete stored bundle.</returns>
-        public static X3DHKeyBundle? Deserialize(ReadOnlySpan<byte> data, byte[] identityPrivateKey)
+        private static X3DHKeyBundle? FromStored(StoredBundle stored, byte[] identityPrivateKey)
         {
-            ArgumentNullException.ThrowIfNull(identityPrivateKey);
+            if (stored.PublicBundle == null || stored.SignedPreKeyPrivate == null)
+                return null;
 
-            StoredBundle? stored = null;
-            try
+            X3DHPublicBundle publicBundle = stored.PublicBundle;
+            var bundle = new X3DHKeyBundle
             {
-                stored = JsonSerializer.Deserialize<StoredBundle>(data, JsonSerialization.DefaultOptions);
-                if (stored?.PublicBundle == null || stored.SignedPreKeyPrivate == null)
+                IdentityKey = publicBundle.IdentityKey ?? [],
+                SignedPreKey = publicBundle.SignedPreKey ?? [],
+                SignedPreKeyId = publicBundle.SignedPreKeyId,
+                SignedPreKeySignature = publicBundle.SignedPreKeySignature ?? [],
+                ProtocolVersion = publicBundle.ProtocolVersion ?? string.Empty,
+                CreationTimestamp = publicBundle.CreationTimestamp,
+                CipherSuite = publicBundle.CipherSuite,
+                PostQuantumIdentityKey = publicBundle.PostQuantumIdentityKey,
+                PostQuantumPreKey = publicBundle.PostQuantumPreKey,
+                PostQuantumPreKeyId = publicBundle.PostQuantumPreKeyId,
+                PostQuantumSignature = publicBundle.PostQuantumSignature
+            };
+
+            bundle.SetIdentityKeyPrivate(identityPrivateKey);
+            bundle.SetSignedPreKeyPrivate(stored.SignedPreKeyPrivate);
+            if (stored.PostQuantumPreKeyPrivate != null)
+                bundle.SetPostQuantumPreKeyPrivate(stored.PostQuantumPreKeyPrivate);
+
+            foreach (StoredOneTimePreKey oneTimePreKey in stored.OneTimePreKeys)
+            {
+                if (oneTimePreKey.PublicKey == null || oneTimePreKey.PrivateKey == null)
                     return null;
 
-                X3DHPublicBundle publicBundle = stored.PublicBundle;
-                var bundle = new X3DHKeyBundle
-                {
-                    IdentityKey = publicBundle.IdentityKey ?? [],
-                    SignedPreKey = publicBundle.SignedPreKey ?? [],
-                    SignedPreKeyId = publicBundle.SignedPreKeyId,
-                    SignedPreKeySignature = publicBundle.SignedPreKeySignature ?? [],
-                    ProtocolVersion = publicBundle.ProtocolVersion ?? string.Empty,
-                    CreationTimestamp = publicBundle.CreationTimestamp,
-                    CipherSuite = publicBundle.CipherSuite,
-                    PostQuantumIdentityKey = publicBundle.PostQuantumIdentityKey,
-                    PostQuantumPreKey = publicBundle.PostQuantumPreKey,
-                    PostQuantumPreKeyId = publicBundle.PostQuantumPreKeyId,
-                    PostQuantumSignature = publicBundle.PostQuantumSignature
-                };
-
-                bundle.SetIdentityKeyPrivate(identityPrivateKey);
-                bundle.SetSignedPreKeyPrivate(stored.SignedPreKeyPrivate);
-                if (stored.PostQuantumPreKeyPrivate != null)
-                    bundle.SetPostQuantumPreKeyPrivate(stored.PostQuantumPreKeyPrivate);
-
-                foreach (StoredOneTimePreKey oneTimePreKey in stored.OneTimePreKeys)
-                {
-                    if (oneTimePreKey.PublicKey == null || oneTimePreKey.PrivateKey == null)
-                        return null;
-
-                    bundle.OneTimePreKeys.Add(oneTimePreKey.PublicKey);
-                    bundle.OneTimePreKeyIds.Add(oneTimePreKey.Id);
-                    bundle.SetOneTimePreKeyPrivate(oneTimePreKey.Id, oneTimePreKey.PrivateKey);
-                }
-
-                return bundle.Validate() ? bundle : null;
+                bundle.OneTimePreKeys.Add(oneTimePreKey.PublicKey);
+                bundle.OneTimePreKeyIds.Add(oneTimePreKey.Id);
+                bundle.SetOneTimePreKeyPrivate(oneTimePreKey.Id, oneTimePreKey.PrivateKey);
             }
-            catch (Exception ex) when (ex is JsonException or ArgumentException)
+
+            return bundle.Validate() ? bundle : null;
+        }
+
+        private sealed class StoredBundles
+        {
+            public StoredBundle? Current { get; set; }
+            public List<StoredBundle> Retired { get; set; } = [];
+
+            /// <summary>Zeroes the private key copies this object holds.</summary>
+            public void Clear()
             {
-                // Not a stored bundle (wrong format, wrong key sizes). The caller decides what
-                // an unreadable bundle means; nothing here is secret.
-                LoggingManager.LogWarning(nameof(LocalKeyBundleSerializer),
-                    $"Stored key bundle could not be read: {ex.GetType().Name}");
-                return null;
-            }
-            finally
-            {
-                stored?.Clear();
+                Current?.Clear();
+                foreach (StoredBundle bundle in Retired)
+                    bundle.Clear();
             }
         }
 
@@ -132,7 +181,6 @@ namespace LibEmiddle.KeyManagement
             public byte[]? PostQuantumPreKeyPrivate { get; set; }
             public List<StoredOneTimePreKey> OneTimePreKeys { get; set; } = [];
 
-            /// <summary>Zeroes the private key copies this object holds.</summary>
             public void Clear()
             {
                 if (SignedPreKeyPrivate != null)

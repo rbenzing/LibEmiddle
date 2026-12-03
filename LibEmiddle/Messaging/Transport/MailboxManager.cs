@@ -153,7 +153,7 @@ namespace LibEmiddle.Messaging.Transport
 
             // Check for suspiciously old messages
             long currentTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (currentTime - message.Timestamp > TimeSpan.FromDays(7).TotalMilliseconds)
+            if (currentTime - message.Timestamp > Constants.MAX_MAILBOX_MESSAGE_AGE_MS)
                 return false;
 
             return true;

@@ -20,6 +20,15 @@ public interface ILibEmiddleClient : IDisposable, IAsyncDisposable
     bool IsListening { get; }
     event EventHandler<MailboxMessageEventArgs>? MessageReceived;
 
+    /// <summary>
+    /// Raised when a peer's key exchange message arrives through the transport and a chat
+    /// session is created from it. Subscribe to the new session's <c>MessageReceived</c> event
+    /// in the handler to receive what the peer sends; the handler completes before the peer's
+    /// next message is processed. Not raised for a session returned by a direct call to
+    /// <see cref="ProcessKeyExchangeMessageAsync"/>.
+    /// </summary>
+    event EventHandler<ChatSessionEstablishedEventArgs>? ChatSessionEstablished;
+
     // ── Individual chat ─────────────────────────────────────────────────────
 
     /// <summary>

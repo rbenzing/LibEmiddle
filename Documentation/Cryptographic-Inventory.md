@@ -116,6 +116,12 @@ A client's own prekeys (signed prekey, ML-KEM prekey and one-time prekeys) are k
 storage so that they survive a restart. A one-time prekey's private key is destroyed as soon
 as it has been used, in memory and at rest.
 
+The published bundle is replaced when it is 6 days old. A replaced bundle's private keys are
+kept until 14 days after the bundle was created, because a handshake made against it may
+still be delivered until then (a peer accepts a bundle for 7 days, and a message may wait in
+a mailbox for 7), and are then destroyed. Until they are, someone who obtains them and has
+recorded a handshake that used no one-time prekey can recover that handshake's session key.
+
 ### Transport
 
 TLS is provided by .NET's `HttpClient` and `ClientWebSocket` with operating system

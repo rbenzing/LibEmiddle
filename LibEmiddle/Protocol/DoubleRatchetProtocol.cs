@@ -14,9 +14,15 @@ namespace LibEmiddle.Protocol
     /// Implements the Signal Double Ratchet protocol for forward secrecy and break-in recovery
     /// in encrypted message exchanges.
     /// </summary>
-    public class DoubleRatchetProtocol(int maxSkippedMessageKeys = 100) : IDoubleRatchetProtocol
+    /// <param name="maxSkippedMessageKeys">The most message keys kept for messages that have not arrived yet.</param>
+    /// <param name="timeProvider">
+    /// The clock used to timestamp outgoing messages and to judge incoming ones. Defaults to the
+    /// system clock.
+    /// </param>
+    public class DoubleRatchetProtocol(int maxSkippedMessageKeys = 100, TimeProvider? timeProvider = null) : IDoubleRatchetProtocol
     {
         private readonly int _maxSkippedMessageKeys = maxSkippedMessageKeys;
+        private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
         /// <summary>
         /// Initializes a new Double Ratchet session as the sender (Alice) using the shared key from X3DH
@@ -303,7 +309,7 @@ namespace LibEmiddle.Protocol
                     SenderMessageNumber = updatedSession.SendMessageNumber,
                     PreviousChainLength = updatedSession.PreviousSendChainLength,
                     MessageId = Guid.NewGuid().ToString("N"),
-                    Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    Timestamp = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()
                 };
 
                 // Encrypt the message
@@ -385,13 +391,15 @@ namespace LibEmiddle.Protocol
                                 LibEmiddleErrorCode.InvalidMessage);
                         }
 
-                        // Check for extremely future timestamps (more than 1 hour in the future)
-                        long currentTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                        if (encryptedMessage.Timestamp > currentTime + (60 * 60 * 1000))
+                        // A timestamp ahead of this clock by more than the tolerated skew is
+                        // rejected. There is no lower bound: a message may wait in a mailbox for
+                        // days, and an old one cannot be replayed because its key is used once.
+                        long currentTime = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+                        if (encryptedMessage.Timestamp > currentTime + Constants.MAX_CLOCK_SKEW_MS)
                         {
                             LoggingManager.LogWarning(nameof(DoubleRatchetProtocol), "Message timestamp is too far in the future");
                             throw new LibEmiddleException(
-                                "Message timestamp is more than 1 hour in the future and was rejected.",
+                                $"Message timestamp is more than {Constants.MAX_CLOCK_SKEW_MS / 60_000} minutes in the future and was rejected.",
                                 LibEmiddleErrorCode.InvalidMessage);
                         }
                         // Check if this is a message we've already decrypted by looking in the skipped message keys
