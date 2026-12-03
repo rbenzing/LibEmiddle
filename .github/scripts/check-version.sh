@@ -13,6 +13,7 @@ set -euo pipefail
 
 PROPS="Directory.Build.props"
 CHANGELOG="CHANGELOG.md"
+README="README.md"
 PROTOCOL="LibEmiddle.Domain/Constants/ProtocolVersion.cs"
 
 # Paths whose content ends up in a published package. A pull request that touches any of
@@ -74,6 +75,16 @@ require_single_version_source() {
         fail "The version is set only in $PROPS, but these project files set one too: $(tr '\n' ' ' <<<"$stray")"
 }
 
+# The README is packed into the package and is the first thing a user reads, so the version
+# it states (in its badge and in its install command) must be the version being built.
+require_readme_version() {
+    local version="$1" stated
+    stated=$(grep -oE '(badge/version-|LibEmiddle --version )[0-9]+\.[0-9]+\.[0-9]+' "$README" |
+        grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)
+    [[ "$stated" == "$version" ]] ||
+        fail "$README must state version $version in its version badge and its install command, but states: $(tr '\n' ' ' <<<"${stated:-no version}"). Update both."
+}
+
 check_pull_request() {
     local base="$1" new old changed
     new=$(version_at "")
@@ -82,6 +93,7 @@ check_pull_request() {
     [[ -n "$old" ]] || fail "$base has no <VersionPrefix> in $PROPS to compare with."
 
     require_single_version_source
+    require_readme_version "$new"
 
     changed=$(git diff --name-only "$base...HEAD")
     if [[ "$new" == "$old" ]]; then
@@ -141,6 +153,7 @@ check_release() {
     [[ -n "$version" ]] || fail "$PROPS has no <VersionPrefix> of the form MAJOR.MINOR.PATCH."
 
     require_single_version_source
+    require_readme_version "$version"
     require_changelog_section "$version"
 
     if git rev-parse --quiet --verify "refs/tags/v$version" >/dev/null; then
@@ -159,6 +172,7 @@ check_tag() {
         fail "Tag $tag does not match <VersionPrefix> $version in $PROPS. Tag the commit that carries the version being released."
 
     require_single_version_source
+    require_readme_version "$version"
     require_changelog_section "$version"
 
     echo "Tag $tag matches version $version."
