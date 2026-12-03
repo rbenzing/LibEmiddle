@@ -12,7 +12,8 @@ namespace LibEmiddle.Crypto.PostQuantum
     /// </summary>
     /// <remarks>
     /// <para>
-    /// libsodium provides neither algorithm, so these two go through the operating system's
+    /// libsodium does not provide them (1.0.22 has ML-KEM-768, but not ML-KEM-1024 and no
+    /// ML-DSA), so these two go through the operating system's
     /// cryptographic library (Windows CNG, or OpenSSL 3.5 or later) via .NET's
     /// <see cref="MLKem"/> and <see cref="MLDsa"/>. That is also the route to a FIPS 140
     /// validated module. Every other asymmetric operation still goes through libsodium.

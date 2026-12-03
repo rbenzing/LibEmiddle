@@ -52,7 +52,7 @@ LibEmiddle → LibEmiddle.Abstractions → LibEmiddle.Domain
 - **API/** — `LibEmiddleClient` is the single public entry point. `LibEmiddleClientOptions` controls all configuration. Client implements `IAsyncDisposable`.
 - **Protocol/** — `X3DHProtocol` (initial key agreement) and `DoubleRatchetProtocol` (continuous ratcheting). `ProtocolAdapter` bridges them. `X3DHOptions` fixes an endpoint's cipher suite; `RatchetKdf` selects the ratchet's key derivation by suite; `HybridHandshakeTranscript` builds what the hybrid suite signs and hashes.
 - **Crypto/** — `CryptoProvider` wraps libsodium via `Sodium.cs` P/Invoke bindings. `AES.cs` handles AES-256-GCM. `SecureMemory.cs` manages zeroing of sensitive data.
-- **Crypto/PostQuantum/** — `PostQuantumPrimitives` is the only caller of ML-KEM (FIPS 203) and ML-DSA (FIPS 204), which come from the operating system through .NET's `MLKem` / `MLDsa` because libsodium has neither. `PlatformPostQuantumCrypto` and `PostQuantumCryptoFactory` expose them through `IPostQuantumCrypto`.
+- **Crypto/PostQuantum/** — `PostQuantumPrimitives` is the only caller of ML-KEM (FIPS 203) and ML-DSA (FIPS 204), which come from the operating system through .NET's `MLKem` / `MLDsa` because libsodium has neither (1.0.22 adds ML-KEM-768 only, not ML-KEM-1024). `PlatformPostQuantumCrypto` and `PostQuantumCryptoFactory` expose them through `IPostQuantumCrypto`.
 - **KeyManagement/** — `KeyManager` handles key lifecycle; `KeyStorage` persists keys encrypted with AES-GCM.
 - **Sessions/** — `SessionManager` manages session lifecycle; `SessionPersistenceManager` handles bundle caching and recovery (Argon2id KDF for password-derived keys since v2.6.0).
 - **Messaging/Chat/** — `ChatSession` handles 1-to-1 encrypted sessions with 500-entry replay-protection FIFO buffer.
@@ -116,7 +116,7 @@ All public-facing interfaces live here: `IChatSession`, `IGroupSession`, `IDoubl
 - **Async**: All I/O and session operations are async/await. Use `IAsyncDisposable` for resources that hold crypto state.
 - **Events**: State changes (message received, member added, key rotated, session state changed) are surfaced via typed `EventArgs` subclasses in Domain.
 - **Version bumps**: Any change to shipped code (`LibEmiddle/`, `LibEmiddle.Domain/`, `LibEmiddle.Abstractions/`, `runtimes/`, `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props`) raises `VersionPrefix` in `Directory.Build.props` by one patch, minor or major step, adds a `## [x.y.z] - date` section to `CHANGELOG.md`, and updates the version badge and install command in `README.md`, in the same change. Breaking API or wire-format changes are a major version and go under a `### Breaking` or `### Removed` heading. `ProtocolVersion.cs` changes only when the wire protocol does, and its major version only in a major release. `VERSIONING.md` has the rules; check with `bash .github/scripts/check-version.sh pr origin/main`.
-- **Native binaries**: libsodium DLLs live in `runtimes/win-x64/native/` and `runtimes/win-x86/native/`. Linux/macOS builds rely on the system-installed libsodium.
+- **Native binaries**: libsodium DLLs live in `runtimes/win-x64/native/` and `runtimes/win-x86/native/`. They are the same libsodium version (1.0.22) as the `libsodium` package in `Directory.Packages.props`, which is what tests and other platforms load; update the two together, and `Documentation/Cryptographic-Inventory.md` with them. Linux/macOS builds rely on the system-installed libsodium.
 
 ## CI/CD Notes
 

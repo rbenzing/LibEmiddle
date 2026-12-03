@@ -138,7 +138,7 @@ identifiers.
 
 | Library | Used for | FIPS 140 validated |
 |---|---|---|
-| libsodium 1.0.20 | X25519, Ed25519, AES-256-GCM, HKDF, Argon2id, randomness | No |
+| libsodium 1.0.22 | X25519, Ed25519, AES-256-GCM, HKDF, Argon2id, randomness | No |
 | Operating system (Windows CNG, or OpenSSL 3.5+) through .NET `MLKem` / `MLDsa` | ML-KEM, ML-DSA | Depends on the platform's module |
 | .NET base class library | SHA-256 and SHA-512 hashing, DPAPI | Depends on the platform's module |
 
@@ -183,7 +183,8 @@ moves to hybrid mode together.
 values are signed in the bundle and hashed into the session key. Tampering produces keys
 that do not match, so the first message fails to decrypt.
 
-**Operating system cryptography for the new algorithms.** libsodium has neither algorithm.
+**Operating system cryptography for the new algorithms.** libsodium does not have them: as
+of 1.0.22 it provides ML-KEM-768, but not ML-KEM-1024 and no ML-DSA.
 The operating system's implementations are maintained by the platform vendor and are the
 route to a validated module. The cost is availability: hybrid mode needs a recent
 Windows 11 or Windows Server 2025 build, or OpenSSL 3.5 or later, and the client refuses to
