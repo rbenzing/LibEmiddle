@@ -11,13 +11,11 @@
 
 		<!-- NuGet package metadata -->
 		<PackageId>LibEmiddle</PackageId>
-		<Version>2.6.2</Version>
 		<Authors>Russell Benzing</Authors>
 		<Company>Russell Benzing Inc</Company>
 		<Description>A comprehensive end-to-end encryption library implementing Double Ratchet and X3DH protocols for secure messaging.</Description>
 		<PackageTags>encryption;security;e2ee;double-ratchet;x3dh;messaging</PackageTags>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
-		<PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
 		<PackageProjectUrl>https://github.com/rbenzing/LibEmiddle</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/rbenzing/LibEmiddle</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
@@ -58,6 +56,8 @@
 		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
 		<PackageReference Include="libsodium" />
+		<!-- ML-KEM / ML-DSA are in the base class library from .NET 10; .NET 8 gets the same types from this package. -->
+		<PackageReference Include="Microsoft.Bcl.Cryptography" Condition="'$(TargetFramework)' == 'net8.0'" />
 		<PackageReference Include="System.Security.Cryptography.ProtectedData" />
 	</ItemGroup>
 

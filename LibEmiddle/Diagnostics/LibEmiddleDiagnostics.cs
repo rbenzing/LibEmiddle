@@ -32,8 +32,17 @@ namespace LibEmiddle.Diagnostics
 
         public event EventHandler<DiagnosticEvent>? CriticalEventDetected;
 
-        public LibEmiddleDiagnostics()
+        private readonly KeyExchangeMode _keyExchangeMode;
+
+        /// <param name="keyExchangeMode">The key exchange mode the client is actually running in.</param>
+        /// <param name="serverEndpoint">
+        /// The server the client's transport talks to, if it has one. Network connectivity is
+        /// checked against this endpoint only; without one, no network check is made.
+        /// </param>
+        public LibEmiddleDiagnostics(KeyExchangeMode keyExchangeMode = KeyExchangeMode.Classical, Uri? serverEndpoint = null)
         {
+            _keyExchangeMode = keyExchangeMode;
+
             var options = new BoundedChannelOptions(1000)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
@@ -48,7 +57,8 @@ namespace LibEmiddle.Diagnostics
             // Initialize default health checks
             RegisterHealthCheck(new CoreComponentsHealthCheck());
             RegisterHealthCheck(new MemoryUsageHealthCheck());
-            RegisterHealthCheck(new NetworkHealthCheck());
+            if (serverEndpoint != null)
+                RegisterHealthCheck(new NetworkHealthCheck(serverEndpoint));
         }
 
         public LibEmiddleHealthMetrics GetHealthMetrics()
@@ -283,7 +293,7 @@ namespace LibEmiddle.Diagnostics
             report.Configuration = new ConfigurationSummary
             {
                 TransportType = TransportType.Http, // Example - would come from actual config
-                KeyExchangeMode = KeyExchangeMode.Classical,
+                KeyExchangeMode = _keyExchangeMode,
                 MultiDeviceEnabled = true,
                 MessageHistoryEnabled = true,
                 SecureMemoryEnabled = true,
@@ -321,7 +331,7 @@ namespace LibEmiddle.Diagnostics
                 LastKeyRotation = _currentMetrics.LastKeyRotation,
                 TotalKeyRotations = 0, // Would track actual rotations
                 OneTimePreKeysAvailable = 50, // Example
-                PostQuantumEnabled = false
+                PostQuantumEnabled = _keyExchangeMode != KeyExchangeMode.Classical
             };
         }
 
@@ -384,8 +394,8 @@ namespace LibEmiddle.Diagnostics
         {
             if (_disposed) return;
 
+            // _eventWriter is _liveEventChannel.Writer; completing it a second time throws.
             _eventWriter.Complete();
-            _liveEventChannel.Writer.Complete();
             _disposed = true;
         }
     }
@@ -451,39 +461,47 @@ namespace LibEmiddle.Diagnostics
         }
     }
 
-    internal class NetworkHealthCheck : ILibEmiddleHealthCheck
+    /// <summary>
+    /// Checks that the server the client is configured to use can be reached, by opening a TCP
+    /// connection to it.
+    /// </summary>
+    /// <remarks>
+    /// Nothing else is contacted. A diagnostic of an encryption library must not tell a third
+    /// party that the user is running it, or from which address; and reaching some other host
+    /// would say nothing about whether the user's own server is reachable.
+    /// </remarks>
+    internal class NetworkHealthCheck(Uri serverEndpoint) : ILibEmiddleHealthCheck
     {
+        private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
+
+        private readonly Uri _serverEndpoint = serverEndpoint ?? throw new ArgumentNullException(nameof(serverEndpoint));
+
         public string Name => "Network Connectivity";
         public IEnumerable<string> Tags => new[] { "network", "connectivity" };
 
         public async Task<HealthCheckResult> CheckAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
         {
+            var data = new Dictionary<string, object>
+            {
+                ["Endpoint"] = $"{_serverEndpoint.Host}:{_serverEndpoint.Port}"
+            };
+
             try
             {
-                // Simple network connectivity check
-                using var client = new HttpClient();
-                client.Timeout = TimeSpan.FromSeconds(5);
-                
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(ConnectTimeout);
+
                 var sw = Stopwatch.StartNew();
-                var response = await client.GetAsync("https://www.google.com", cancellationToken);
+                using var client = new System.Net.Sockets.TcpClient();
+                await client.ConnectAsync(_serverEndpoint.Host, _serverEndpoint.Port, timeout.Token);
                 sw.Stop();
 
-                var data = new Dictionary<string, object>
-                {
-                    ["ResponseTime"] = sw.ElapsedMilliseconds,
-                    ["StatusCode"] = (int)response.StatusCode
-                };
-
-                if (sw.ElapsedMilliseconds > 5000)
-                {
-                    return HealthCheckResult.Degraded("Network response time is slow", null, data);
-                }
-
-                return HealthCheckResult.Healthy("Network connectivity is good", data);
+                data["ConnectTimeMs"] = sw.ElapsedMilliseconds;
+                return HealthCheckResult.Healthy("The server endpoint is reachable", data);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is System.Net.Sockets.SocketException or OperationCanceledException)
             {
-                return HealthCheckResult.Unhealthy("Network connectivity check failed", ex);
+                return HealthCheckResult.Unhealthy("The server endpoint could not be reached", ex, data);
             }
         }
     }

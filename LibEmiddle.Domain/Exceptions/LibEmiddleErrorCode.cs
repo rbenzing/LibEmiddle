@@ -45,5 +45,11 @@ namespace LibEmiddle.Domain.Exceptions
 
         /// <summary>The operation is not permitted given the caller's current privileges.</summary>
         PermissionDenied,
+
+        /// <summary>
+        /// The requested configuration or operation cannot be honoured, for example a key
+        /// exchange mode that is not implemented or needs platform support that is missing.
+        /// </summary>
+        UnsupportedConfiguration,
     }
 }

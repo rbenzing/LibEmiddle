@@ -19,8 +19,13 @@ namespace LibEmiddle.API;
 public sealed partial class LibEmiddleClient
 {
     /// <summary>
-    /// Creates a local X3DH key bundle for receiving messages.
+    /// Creates a new local X3DH key bundle for receiving messages, replacing the current one.
     /// </summary>
+    /// <remarks>
+    /// Key exchange messages made against the bundle it replaces can no longer be answered,
+    /// so publish the new bundle straight away. To read the current bundle without replacing
+    /// it, use <see cref="GetPublicKeyBundleAsync"/>.
+    /// </remarks>
     /// <param name="numOneTimeKeys">Number of one-time prekeys to generate</param>
     /// <returns>A complete X3DH key bundle</returns>
     public async Task<X3DHKeyBundle> CreateLocalKeyBundleAsync(int numOneTimeKeys = 10)
@@ -43,7 +48,12 @@ public sealed partial class LibEmiddleClient
     /// <summary>
     /// Gets the public components of the local key bundle that can be shared.
     /// </summary>
-    /// <param name="numOneTimeKeys">Number of one-time prekeys to include</param>
+    /// <remarks>
+    /// Every call returns the same prekeys, and they are kept in key storage across restarts,
+    /// so a peer can open a session against a bundle fetched at any earlier time. A bundle is
+    /// created on the first call. One-time prekeys that have already been used are left out.
+    /// </remarks>
+    /// <param name="numOneTimeKeys">Number of one-time prekeys to generate if a bundle has to be created</param>
     /// <returns>A public key bundle that can be safely shared</returns>
     public async Task<X3DHPublicBundle> GetPublicKeyBundleAsync(int numOneTimeKeys = 10)
     {
@@ -52,8 +62,7 @@ public sealed partial class LibEmiddleClient
 
         try
         {
-            var keyBundle = await CreateLocalKeyBundleAsync(numOneTimeKeys);
-            return keyBundle.ToPublicBundle();
+            return await _sessionManager.GetLocalPublicKeyBundleAsync(numOneTimeKeys);
         }
         catch (Exception ex)
         {
@@ -129,13 +138,14 @@ public sealed partial class LibEmiddleClient
                     LibEmiddleErrorCode.KeyNotFound);
             }
 
-            // Validate the bundle signature before caching — use the injected provider, not a new instance
-            var x3dhProtocol = new Protocol.X3DHProtocol(_cryptoProvider);
-            bool isValid = await x3dhProtocol.ValidateKeyBundleAsync(bundle);
+            // Validate the bundle before caching, with this client's own protocol instance so
+            // its cipher suite and minimum protocol version are enforced as well as the signatures.
+            bool isValid = await _x3dhProtocol.ValidateKeyBundleAsync(bundle);
             if (!isValid)
             {
                 throw new LibEmiddleException(
-                    "Bundle signature validation failed. The fetched bundle may be tampered with.",
+                    "Bundle validation failed. The fetched bundle may be tampered with, or it is for a " +
+                    "different cipher suite or an older protocol version than this client accepts.",
                     LibEmiddleErrorCode.InvalidBundle);
             }
 

@@ -14,9 +14,15 @@ namespace LibEmiddle.Protocol
     /// Implements the Signal Double Ratchet protocol for forward secrecy and break-in recovery
     /// in encrypted message exchanges.
     /// </summary>
-    public class DoubleRatchetProtocol(int maxSkippedMessageKeys = 100) : IDoubleRatchetProtocol
+    /// <param name="maxSkippedMessageKeys">The most message keys kept for messages that have not arrived yet.</param>
+    /// <param name="timeProvider">
+    /// The clock used to timestamp outgoing messages and to judge incoming ones. Defaults to the
+    /// system clock.
+    /// </param>
+    public class DoubleRatchetProtocol(int maxSkippedMessageKeys = 100, TimeProvider? timeProvider = null) : IDoubleRatchetProtocol
     {
         private readonly int _maxSkippedMessageKeys = maxSkippedMessageKeys;
+        private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
         /// <summary>
         /// Initializes a new Double Ratchet session as the sender (Alice) using the shared key from X3DH
@@ -30,6 +36,22 @@ namespace LibEmiddle.Protocol
             byte[] sharedKeyFromX3DH,
             byte[] recipientInitialPublicKey,
             string sessionId)
+            => InitializeSessionAsSender(sharedKeyFromX3DH, recipientInitialPublicKey, sessionId, CipherSuite.Classical);
+
+        /// <summary>
+        /// Initializes a new Double Ratchet session as the sender (Alice) for a given cipher suite.
+        /// The suite selects the key derivation functions and is fixed for the session's lifetime.
+        /// </summary>
+        /// <param name="sharedKeyFromX3DH">The 32-byte shared key derived from the handshake</param>
+        /// <param name="recipientInitialPublicKey">The recipient's initial ratchet public key (X25519)</param>
+        /// <param name="sessionId">Unique identifier for this session</param>
+        /// <param name="cipherSuite">The cipher suite the handshake was performed with</param>
+        /// <returns>The initialized DoubleRatchetSession object</returns>
+        public DoubleRatchetSession InitializeSessionAsSender(
+            byte[] sharedKeyFromX3DH,
+            byte[] recipientInitialPublicKey,
+            string sessionId,
+            CipherSuite cipherSuite)
         {
             ArgumentNullException.ThrowIfNull(sharedKeyFromX3DH, nameof(sharedKeyFromX3DH));
             ArgumentNullException.ThrowIfNull(recipientInitialPublicKey, nameof(recipientInitialPublicKey));
@@ -47,7 +69,7 @@ namespace LibEmiddle.Protocol
                 throw new CryptographicException("Failed to generate sender's initial ratchet key pair");
 
             // FIXED: Use Signal-compliant single root seed derivation
-            var (rootKey, initialChainKey) = Sodium.DeriveInitialSessionKeys(sharedKeyFromX3DH);
+            var (rootKey, initialChainKey) = RatchetKdf.DeriveInitialSessionKeys(cipherSuite, sharedKeyFromX3DH);
 
             // Calculate the first DH output using our private key and their public key
             byte[] dhResult = Sodium.ScalarMult(
@@ -57,12 +79,13 @@ namespace LibEmiddle.Protocol
             try
             {
                 // FIXED: Use Signal-compliant ratchet key derivation 
-                var (newRootKey, senderChainKey) = Sodium.DeriveRatchetKeys(rootKey, dhResult);
+                var (newRootKey, senderChainKey) = RatchetKdf.DeriveRatchetKeys(cipherSuite, rootKey, dhResult);
 
                 // Initialize session state
                 var session = new DoubleRatchetSession
                 {
                     SessionId = sessionId,
+                    CipherSuite = cipherSuite,
                     RootKey = newRootKey,
                     SenderChainKey = senderChainKey,
                     ReceiverChainKey = null, // Will be established when receiving messages
@@ -102,6 +125,25 @@ namespace LibEmiddle.Protocol
             KeyPair receiverInitialKeyPair,
             byte[] senderEphemeralKeyPublic,
             string sessionId)
+            => InitializeSessionAsReceiver(
+                sharedKeyFromX3DH, receiverInitialKeyPair, senderEphemeralKeyPublic, sessionId, CipherSuite.Classical);
+
+        /// <summary>
+        /// Initializes a new Double Ratchet session as the receiver (Bob) for a given cipher suite.
+        /// The suite selects the key derivation functions and is fixed for the session's lifetime.
+        /// </summary>
+        /// <param name="sharedKeyFromX3DH">The 32-byte shared key derived from the handshake</param>
+        /// <param name="receiverInitialKeyPair">The receiver's initial ratchet key pair (X25519)</param>
+        /// <param name="senderEphemeralKeyPublic">The sender's ephemeral public key from the handshake</param>
+        /// <param name="sessionId">Unique identifier for this session</param>
+        /// <param name="cipherSuite">The cipher suite the handshake was performed with</param>
+        /// <returns>The initialized DoubleRatchetSession object</returns>
+        public DoubleRatchetSession InitializeSessionAsReceiver(
+            byte[] sharedKeyFromX3DH,
+            KeyPair receiverInitialKeyPair,
+            byte[] senderEphemeralKeyPublic,
+            string sessionId,
+            CipherSuite cipherSuite)
         {
             ArgumentNullException.ThrowIfNull(sharedKeyFromX3DH, nameof(sharedKeyFromX3DH));
             ArgumentNullException.ThrowIfNull(senderEphemeralKeyPublic, nameof(senderEphemeralKeyPublic));
@@ -119,12 +161,13 @@ namespace LibEmiddle.Protocol
                 throw new ArgumentException("Sender's ephemeral public key has invalid size", nameof(senderEphemeralKeyPublic));
 
             // FIXED: Use Signal-compliant single root seed derivation 
-            var (rootKey, initialChainKey) = Sodium.DeriveInitialSessionKeys(sharedKeyFromX3DH);
+            var (rootKey, initialChainKey) = RatchetKdf.DeriveInitialSessionKeys(cipherSuite, sharedKeyFromX3DH);
 
             // Initialize session state - receiver starts with no DH ratchet step yet
             var session = new DoubleRatchetSession
             {
                 SessionId = sessionId,
+                CipherSuite = cipherSuite,
                 RootKey = rootKey,
                 SenderChainKey = null, // Will be established when sending first message
                 ReceiverChainKey = initialChainKey, // Start with initial chain key for receiving
@@ -224,7 +267,7 @@ namespace LibEmiddle.Protocol
                 try
                 {
                     // FIXED: Use Signal-compliant ratchet key derivation
-                    var (newRootKey, newChainKey) = Sodium.DeriveRatchetKeys(updatedSession.RootKey, dhResult);
+                    var (newRootKey, newChainKey) = RatchetKdf.DeriveRatchetKeys(updatedSession.CipherSuite, updatedSession.RootKey, dhResult);
 
                     updatedSession.RootKey = newRootKey;
                     updatedSession.SenderChainKey = newChainKey;
@@ -249,31 +292,41 @@ namespace LibEmiddle.Protocol
             try
             {
                 // FIXED: Generate a message key and advance the chain using Signal-compliant derivation
-                messageKey = Sodium.DeriveMessageKey(updatedSession.SenderChainKey);
+                messageKey = RatchetKdf.DeriveMessageKey(updatedSession.CipherSuite, updatedSession.SenderChainKey);
 
                 byte[] previousSenderChainKey = updatedSession.SenderChainKey;
-                updatedSession.SenderChainKey = Sodium.AdvanceChainKey(previousSenderChainKey);
+                updatedSession.SenderChainKey = RatchetKdf.AdvanceChainKey(updatedSession.CipherSuite, previousSenderChainKey);
                 // The superseded chain key is a clone owned by this session; zero it so a memory
                 // capture cannot re-derive already-sent message keys.
                 SecureMemory.SecureClear(previousSenderChainKey);
 
-                // Encrypt the message
-                byte[] plaintext = Encoding.UTF8.GetBytes(message);
-                byte[] nonce = Sodium.GenerateRandomBytes(Constants.NONCE_SIZE);
-                byte[] ciphertext = AES.AESEncrypt(plaintext, messageKey, nonce, null);
-
-                // Create the encrypted message
+                // The header is complete before encryption, because it is authenticated
+                // together with the ciphertext: nothing in it may change afterwards.
                 var encryptedMessage = new EncryptedMessage
                 {
                     SessionId = session.SessionId,
                     SenderDHKey = updatedSession.SenderRatchetKeyPair.PublicKey,
                     SenderMessageNumber = updatedSession.SendMessageNumber,
                     PreviousChainLength = updatedSession.PreviousSendChainLength,
-                    Ciphertext = ciphertext,
-                    Nonce = nonce,
                     MessageId = Guid.NewGuid().ToString("N"),
-                    Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    Timestamp = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()
                 };
+
+                // Encrypt the message
+                byte[] plaintext = Encoding.UTF8.GetBytes(message);
+                try
+                {
+                    encryptedMessage.Nonce = Sodium.GenerateRandomBytes(Constants.NONCE_SIZE);
+                    encryptedMessage.Ciphertext = AES.AESEncrypt(
+                        plaintext,
+                        messageKey,
+                        encryptedMessage.Nonce,
+                        MessageHeaderEncoding.AssociatedData(updatedSession.CipherSuite, encryptedMessage));
+                }
+                finally
+                {
+                    SecureMemory.SecureClear(plaintext);
+                }
 
                 // Increment the send message number
                 updatedSession.SendMessageNumber++;
@@ -338,13 +391,15 @@ namespace LibEmiddle.Protocol
                                 LibEmiddleErrorCode.InvalidMessage);
                         }
 
-                        // Check for extremely future timestamps (more than 1 hour in the future)
-                        long currentTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                        if (encryptedMessage.Timestamp > currentTime + (60 * 60 * 1000))
+                        // A timestamp ahead of this clock by more than the tolerated skew is
+                        // rejected. There is no lower bound: a message may wait in a mailbox for
+                        // days, and an old one cannot be replayed because its key is used once.
+                        long currentTime = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+                        if (encryptedMessage.Timestamp > currentTime + Constants.MAX_CLOCK_SKEW_MS)
                         {
                             LoggingManager.LogWarning(nameof(DoubleRatchetProtocol), "Message timestamp is too far in the future");
                             throw new LibEmiddleException(
-                                "Message timestamp is more than 1 hour in the future and was rejected.",
+                                $"Message timestamp is more than {Constants.MAX_CLOCK_SKEW_MS / 60_000} minutes in the future and was rejected.",
                                 LibEmiddleErrorCode.InvalidMessage);
                         }
                         // Check if this is a message we've already decrypted by looking in the skipped message keys
@@ -356,7 +411,7 @@ namespace LibEmiddle.Protocol
                         {
                             try
                             {
-                                string skippedPlaintext = DecryptWithKey(encryptedMessage, skippedMsgKey);
+                                string skippedPlaintext = DecryptWithKey(updatedSession.CipherSuite, encryptedMessage, skippedMsgKey);
 
                                 // Consume the key only once decryption has actually succeeded.
                                 updatedSession.SkippedMessageKeys.Remove(skippedMessageKeyId);
@@ -420,7 +475,7 @@ namespace LibEmiddle.Protocol
                             try
                             {
                                 // FIXED: Use Signal-compliant ratchet key derivation
-                                var (newRootKey, newChainKey) = Sodium.DeriveRatchetKeys(updatedSession.RootKey, dhResult);
+                                var (newRootKey, newChainKey) = RatchetKdf.DeriveRatchetKeys(updatedSession.CipherSuite, updatedSession.RootKey, dhResult);
 
                                 byte[] previousRootKey = updatedSession.RootKey;
                                 updatedSession.RootKey = newRootKey;
@@ -470,14 +525,14 @@ namespace LibEmiddle.Protocol
                         byte[]? messageKey = null;
                         try
                         {
-                            messageKey = Sodium.DeriveMessageKey(updatedSession.ReceiverChainKey);
+                            messageKey = RatchetKdf.DeriveMessageKey(updatedSession.CipherSuite, updatedSession.ReceiverChainKey);
 
                             byte[] previousReceiverChainKey = updatedSession.ReceiverChainKey;
-                            updatedSession.ReceiverChainKey = Sodium.AdvanceChainKey(previousReceiverChainKey);
+                            updatedSession.ReceiverChainKey = RatchetKdf.AdvanceChainKey(updatedSession.CipherSuite, previousReceiverChainKey);
                             SecureMemory.SecureClear(previousReceiverChainKey);
 
                             // Decrypt the message
-                            string decryptedMessage = DecryptWithKey(encryptedMessage, messageKey);
+                            string decryptedMessage = DecryptWithKey(updatedSession.CipherSuite, encryptedMessage, messageKey);
 
                             // Update the message number
                             updatedSession.ReceiveMessageNumber = encryptedMessage.SenderMessageNumber + 1;
@@ -522,11 +577,11 @@ namespace LibEmiddle.Protocol
                     session.ReceiverRatchetPublicKey,
                     session.ReceiveMessageNumber + i
                 );
-                StoreSkippedMessageKey(session, skippedKey, Sodium.DeriveMessageKey(currentChainKey));
+                StoreSkippedMessageKey(session, skippedKey, RatchetKdf.DeriveMessageKey(session.CipherSuite, currentChainKey));
 
                 // Advance the chain, zeroing the key we just consumed
                 byte[] previous = currentChainKey;
-                currentChainKey = Sodium.AdvanceChainKey(previous);
+                currentChainKey = RatchetKdf.AdvanceChainKey(session.CipherSuite, previous);
                 SecureMemory.SecureClear(previous);
             }
 
@@ -573,10 +628,10 @@ namespace LibEmiddle.Protocol
             for (uint i = 0; i < count; i++)
             {
                 var skippedKey = new SkippedMessageKey(oldRatchetPublicKey, firstUnclaimedNumber + i);
-                StoreSkippedMessageKey(session, skippedKey, Sodium.DeriveMessageKey(currentChainKey));
+                StoreSkippedMessageKey(session, skippedKey, RatchetKdf.DeriveMessageKey(session.CipherSuite, currentChainKey));
 
                 byte[] previous = currentChainKey;
-                currentChainKey = Sodium.AdvanceChainKey(previous);
+                currentChainKey = RatchetKdf.AdvanceChainKey(session.CipherSuite, previous);
                 SecureMemory.SecureClear(previous);
             }
 
@@ -670,7 +725,7 @@ namespace LibEmiddle.Protocol
             try
             {
                 // FIXED: Use Signal-compliant ratchet key derivation
-                var (newRootKey, newChainKey) = Sodium.DeriveRatchetKeys(session.RootKey, dhResult);
+                var (newRootKey, newChainKey) = RatchetKdf.DeriveRatchetKeys(session.CipherSuite, session.RootKey, dhResult);
 
                 byte[] previousRootKey = session.RootKey;
                 session.RootKey = newRootKey;
@@ -699,9 +754,10 @@ namespace LibEmiddle.Protocol
         }
 
         /// <summary>
-        /// Decrypts a message using the provided message key
+        /// Decrypts a message using the provided message key. The message's header is
+        /// authenticated with the ciphertext, so a header changed in transit fails here.
         /// </summary>
-        private string DecryptWithKey(EncryptedMessage encryptedMessage, byte[] messageKey)
+        private static string DecryptWithKey(CipherSuite cipherSuite, EncryptedMessage encryptedMessage, byte[] messageKey)
         {
             if (encryptedMessage.Ciphertext == null)
                 throw new ArgumentNullException(nameof(encryptedMessage), "Cannot decrypt with key: Ciphertext is null.");
@@ -713,7 +769,7 @@ namespace LibEmiddle.Protocol
                 encryptedMessage.Ciphertext,
                 messageKey,
                 encryptedMessage.Nonce,
-                null);
+                MessageHeaderEncoding.AssociatedData(cipherSuite, encryptedMessage));
 
             try
             {
@@ -733,44 +789,8 @@ namespace LibEmiddle.Protocol
             if (original == null)
                 throw new ArgumentNullException(nameof(original), "Cannot deep clone session: Original is null.");
 
-            // Create a new session object
-            // Every byte array must be copied. Sharing a reference here would let the clone's
-            // SecureClear calls zero key material still owned by the caller's session.
-            var clone = new DoubleRatchetSession
-            {
-                SessionId = original.SessionId,
-                RootKey = original.RootKey.ToArray(),
-                SenderChainKey = original.SenderChainKey?.ToArray(),
-                ReceiverChainKey = original.ReceiverChainKey?.ToArray(),
-                SenderRatchetKeyPair = new KeyPair
-                {
-                    PublicKey = original.SenderRatchetKeyPair.PublicKey?.ToArray() ?? [],
-                    PrivateKey = original.SenderRatchetKeyPair.PrivateKey?.ToArray() ?? []
-                },
-                ReceiverRatchetPublicKey = original.ReceiverRatchetPublicKey?.ToArray(),
-                PreviousReceiverRatchetPublicKey = original.PreviousReceiverRatchetPublicKey?.ToArray(),
-                SendMessageNumber = original.SendMessageNumber,
-                ReceiveMessageNumber = original.ReceiveMessageNumber,
-                PreviousSendChainLength = original.PreviousSendChainLength,
-                SentMessages = new Dictionary<uint, byte[]>(),
-                SkippedMessageKeys = new Dictionary<SkippedMessageKey, byte[]>(),
-                IsInitialized = original.IsInitialized,
-                CreationTimestamp = original.CreationTimestamp
-            };
-
-            // Copy the sent messages dictionary
-            foreach (var kvp in original.SentMessages)
-            {
-                clone.SentMessages[kvp.Key] = kvp.Value.ToArray();
-            }
-
-            // Copy the skipped message keys dictionary
-            foreach (var kvp in original.SkippedMessageKeys)
-            {
-                clone.SkippedMessageKeys[kvp.Key] = kvp.Value.ToArray();
-            }
-
-            return clone;
+            // The session copies itself, so that there is one place where a field can be forgotten.
+            return original.Clone();
         }
 
         #endregion

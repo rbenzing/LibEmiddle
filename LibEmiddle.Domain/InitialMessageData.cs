@@ -1,4 +1,6 @@
-﻿namespace LibEmiddle.Domain
+﻿using LibEmiddle.Domain.Enums;
+
+namespace LibEmiddle.Domain
 {
     /// <summary>
     /// Contains the data sent by the initiator (Alice) to the responder (Bob)
@@ -32,6 +34,24 @@
         /// This is null if no One-Time PreKey was used. Bob uses this to look up his private OPK.
         /// </summary>
         public uint? RecipientOneTimePreKeyId { get; set; } // Nullable uint
+
+        /// <summary>
+        /// The cipher suite the sender used. Must match the suite of the recipient's bundle.
+        /// It is bound into the derived session key, so a message relabelled with a different
+        /// suite yields keys that cannot decrypt anything.
+        /// </summary>
+        public CipherSuite CipherSuite { get; set; } = CipherSuite.Classical;
+
+        /// <summary>
+        /// The ID of the recipient's ML-KEM-1024 prekey the sender encapsulated to
+        /// (hybrid suite only).
+        /// </summary>
+        public uint? RecipientPostQuantumPreKeyId { get; set; }
+
+        /// <summary>
+        /// The ML-KEM-1024 ciphertext for the recipient's prekey (1568 bytes; hybrid suite only).
+        /// </summary>
+        public byte[]? PostQuantumCiphertext { get; set; }
 
         /// <summary>
         /// Parameterless constructor for serialization frameworks or manual initialization.
@@ -90,7 +110,8 @@
             if (RecipientOneTimePreKeyId.HasValue && RecipientOneTimePreKeyId.Value == 0)
                 return false;
 
-            return true;
+            return CipherSuiteFields.AreValidForInitialMessage(
+                CipherSuite, RecipientPostQuantumPreKeyId, PostQuantumCiphertext);
         }
     }
 }

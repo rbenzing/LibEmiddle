@@ -369,9 +369,13 @@ namespace LibEmiddle.Tests.Unit
                     chiSquared += Math.Pow(byteFrequencies[pos][value] - expectedFrequency, 2) / expectedFrequency;
                 }
 
-                // For 255 degrees of freedom (256-1), chi-squared should be below ~330 for p=0.001
-                // This means there's a 99.9% chance that truly random data would pass this test
-                Assert.IsTrue(chiSquared < 330,
+                // With 255 degrees of freedom (256-1), a uniform source exceeds 430 with probability
+                // of about 1e-10 per position. The bound used to be 330 (p = 0.001), which a perfect
+                // generator fails at one of the 12 positions in about 1.2% of runs: the test failed
+                // by design roughly once in 85 runs. A generator that is actually broken is far
+                // beyond either bound (a stuck byte gives 255,000; a byte limited to half its
+                // range gives about 1,000), so the wider bound loses no real detection.
+                Assert.IsTrue(chiSquared < 430,
                     $"Nonce byte distribution at position {pos} fails randomness test (chi-squared = {chiSquared})");
             }
         }

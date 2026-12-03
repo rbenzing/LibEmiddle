@@ -20,6 +20,15 @@ public interface ILibEmiddleClient : IDisposable, IAsyncDisposable
     bool IsListening { get; }
     event EventHandler<MailboxMessageEventArgs>? MessageReceived;
 
+    /// <summary>
+    /// Raised when a peer's key exchange message arrives through the transport and a chat
+    /// session is created from it. Subscribe to the new session's <c>MessageReceived</c> event
+    /// in the handler to receive what the peer sends; the handler completes before the peer's
+    /// next message is processed. Not raised for a session returned by a direct call to
+    /// <see cref="ProcessKeyExchangeMessageAsync"/>.
+    /// </summary>
+    event EventHandler<ChatSessionEstablishedEventArgs>? ChatSessionEstablished;
+
     // ── Individual chat ─────────────────────────────────────────────────────
 
     /// <summary>
@@ -66,6 +75,24 @@ public interface ILibEmiddleClient : IDisposable, IAsyncDisposable
 
     Task<IChatSession> GetChatSessionAsync(string sessionId);
 
+    /// <summary>
+    /// Builds the key exchange message for a session this client opened with
+    /// <c>CreateChatSessionAsync</c>. The recipient must receive it, and pass it to
+    /// <see cref="ProcessKeyExchangeMessageAsync"/>, before it can read the session's messages.
+    /// </summary>
+    /// <param name="session">A chat session opened by this client.</param>
+    /// <returns>The message to deliver to the recipient.</returns>
+    /// <exception cref="ArgumentException">
+    /// If <paramref name="session"/> was not opened by this client. A session created from an
+    /// incoming key exchange has no handshake of its own to send.
+    /// </exception>
+    MailboxMessage CreateKeyExchangeMessage(IChatSession session);
+
+    /// <summary>
+    /// Answers a key exchange message made against the bundle this client published with
+    /// <see cref="GetPublicKeyBundleAsync"/>, creating the session on this side.
+    /// </summary>
+    /// <returns>The session, or null if the handshake was not for this client's published prekeys or failed.</returns>
     Task<IChatSession?> ProcessKeyExchangeMessageAsync(
         MailboxMessage mailboxMessage,
         ChatSessionOptions? options = null);

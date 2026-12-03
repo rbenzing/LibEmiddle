@@ -28,10 +28,7 @@ namespace LibEmiddle.KeyManagement
         /// <param name="storagePath">Optional custom path for key storage. If null, a default path is used.</param>
         public KeyStorage(string? storagePath = null)
         {
-            _baseStoragePath = storagePath ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LibEmiddle",
-                "Keys");
+            _baseStoragePath = storagePath ?? StoragePaths.Keys;
 
             // Ensure storage directory exists
             Directory.CreateDirectory(_baseStoragePath);
@@ -148,7 +145,10 @@ namespace LibEmiddle.KeyManagement
                 try
                 {
                     // Read the file
-                    using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.None);
+                    // FileShare.Read: concurrent readers must not lock each other out. A reader that
+                    // cannot open the file reports the key as absent, and callers respond to an
+                    // absent key by generating a replacement.
+                    using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                     using var reader = new BinaryReader(fs);
 
                     // Read metadata
@@ -500,6 +500,7 @@ namespace LibEmiddle.KeyManagement
                 string filePath = GetKeyEncryptionKeyPath(keyId);
                 byte[] protectedData = ProtectKeyMaterial(encryptionKey);
                 File.WriteAllBytes(filePath, protectedData);
+                MasterKeyFileProtector.RestrictToOwner(filePath);
                 return true;
             }
             catch (Exception ex)
@@ -518,7 +519,20 @@ namespace LibEmiddle.KeyManagement
                     return null;
 
                 byte[] protectedData = File.ReadAllBytes(filePath);
-                return UnprotectKeyMaterial(protectedData);
+                byte[] encryptionKey = UnprotectKeyMaterial(protectedData, out bool wasLegacy);
+
+                if (wasLegacy)
+                {
+                    // Written under the old machine-name key, which anyone holding the file could
+                    // recompute. Protect it again now so it stops depending on that key.
+                    bool upgraded = StoreKeyEncryptionKey(keyId, encryptionKey);
+                    LoggingManager.LogSecurityEvent(nameof(KeyStorage), upgraded
+                        ? $"Re-protected encryption key for {keyId} under the master key (was under the legacy machine-derived key)."
+                        : $"Encryption key for {keyId} is still protected only by the legacy machine-derived key: re-protecting it failed.",
+                        isAlert: !upgraded);
+                }
+
+                return encryptionKey;
             }
             catch (Exception ex)
             {
@@ -540,7 +554,8 @@ namespace LibEmiddle.KeyManagement
         }
 
         /// <summary>
-        /// Protects key material using OS-provided DPAPI on Windows, or a machine-derived key on other platforms.
+        /// Protects key material using OS-provided DPAPI on Windows, or the per-user master
+        /// key file on other platforms (see <see cref="MasterKeyFileProtector"/>).
         /// </summary>
         private static byte[] ProtectKeyMaterial(byte[] data)
         {
@@ -550,61 +565,31 @@ namespace LibEmiddle.KeyManagement
                     data, null, DataProtectionScope.CurrentUser);
             }
 
-            // Non-Windows: encrypt with a machine-derived key
-            byte[] machineKey = DeriveMachineKey();
-            try
-            {
-                byte[] nonce = Sodium.GenerateRandomBytes(Constants.NONCE_SIZE);
-                byte[] ciphertext = AES.AESEncrypt(data, machineKey, nonce, null);
-                byte[] result = new byte[nonce.Length + ciphertext.Length];
-                nonce.AsSpan().CopyTo(result.AsSpan(0, nonce.Length));
-                ciphertext.AsSpan().CopyTo(result.AsSpan(nonce.Length));
-                return result;
-            }
-            finally
-            {
-                SecureMemory.SecureClear(machineKey);
-            }
+            return MasterKeyProtector.Protect(data);
         }
 
         /// <summary>
         /// Unprotects key material that was protected by <see cref="ProtectKeyMaterial"/>.
         /// </summary>
-        private static byte[] UnprotectKeyMaterial(byte[] protectedData)
+        /// <param name="protectedData">The protected key material.</param>
+        /// <param name="wasLegacy">
+        /// True if the material was protected by the retired machine-name scheme and should
+        /// be protected again. Never true on Windows.
+        /// </param>
+        private static byte[] UnprotectKeyMaterial(byte[] protectedData, out bool wasLegacy)
         {
             if (OperatingSystem.IsWindows())
             {
+                wasLegacy = false;
                 return ProtectedData.Unprotect(
                     protectedData, null, DataProtectionScope.CurrentUser);
             }
 
-            // Non-Windows: decrypt with machine-derived key
-            byte[] machineKey = DeriveMachineKey();
-            try
-            {
-                byte[] nonce = new byte[Constants.NONCE_SIZE];
-                protectedData.AsSpan(0, nonce.Length).CopyTo(nonce);
-                byte[] ciphertext = new byte[protectedData.Length - nonce.Length];
-                protectedData.AsSpan(nonce.Length).CopyTo(ciphertext);
-                return AES.AESDecrypt(ciphertext, machineKey, nonce, null);
-            }
-            finally
-            {
-                SecureMemory.SecureClear(machineKey);
-            }
+            return MasterKeyProtector.Unprotect(protectedData, out wasLegacy);
         }
 
-        /// <summary>
-        /// Derives a machine-specific 32-byte key from stable environment identifiers using HKDF-SHA256.
-        /// Used as a fallback on non-Windows platforms where DPAPI is unavailable.
-        /// </summary>
-        private static byte[] DeriveMachineKey()
-        {
-            string machineId = Environment.MachineName + Environment.UserName + "LibEmiddle_v1";
-            byte[] ikm = Encoding.UTF8.GetBytes(machineId);
-            byte[] salt = Encoding.UTF8.GetBytes("LibEmiddle_KeyProtection_Salt_v1");
-            return Sodium.HkdfDerive(ikm, salt, outputLength: 32);
-        }
+        private static MasterKeyFileProtector MasterKeyProtector =>
+            new(StoragePaths.MasterKeyFile);
 
         #endregion
 

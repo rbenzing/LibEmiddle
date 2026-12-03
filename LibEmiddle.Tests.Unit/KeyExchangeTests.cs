@@ -87,7 +87,8 @@ namespace LibEmiddle.Tests.Unit
                 OneTimePreKeys = bobBundle.OneTimePreKeys,
                 // Add the missing properties:
                 SignedPreKeyId = bobBundle.SignedPreKeyId,
-                OneTimePreKeyIds = bobBundle.OneTimePreKeyIds
+                OneTimePreKeyIds = bobBundle.OneTimePreKeyIds,
+                ProtocolVersion = bobBundle.ProtocolVersion // a bundle must state its protocol version
             };
             // Act
             var session = _x3DHProtocol.InitiateSessionAsSenderAsync(bobPublicBundle, _aliceIdentityKeyPair).GetAwaiter().GetResult();
@@ -121,7 +122,8 @@ namespace LibEmiddle.Tests.Unit
                 SignedPreKeySignature = bobBundle.SignedPreKeySignature,
                 SignedPreKeyId = bobBundle.SignedPreKeyId, // Make sure this is set
                 OneTimePreKeys = null, // No one-time pre-keys available
-                OneTimePreKeyIds = null // No one-time pre-key IDs needed
+                OneTimePreKeyIds = null, // No one-time pre-key IDs needed
+                ProtocolVersion = bobBundle.ProtocolVersion // a bundle must state its protocol version
             };
 
             // Act

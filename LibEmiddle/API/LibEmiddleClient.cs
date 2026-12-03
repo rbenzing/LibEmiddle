@@ -25,6 +25,7 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
     private readonly LibEmiddleClientOptions _options;
     private readonly ICryptoProvider _cryptoProvider;
     private readonly KeyPair _identityKeyPair;
+    private readonly X3DHProtocol _x3dhProtocol;
     private readonly SessionManager _sessionManager;
     private readonly DeviceManager _deviceManager;
     private readonly IMailboxTransport _transport;
@@ -52,6 +53,25 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
     /// Event raised when a new message is received.
     /// </summary>
     public event EventHandler<MailboxMessageEventArgs>? MessageReceived;
+
+    /// <inheritdoc/>
+    public event EventHandler<ChatSessionEstablishedEventArgs>? ChatSessionEstablished;
+
+    /// <summary>
+    /// Messages that arrived through the transport, waiting to be routed. They are routed one
+    /// at a time and in arrival order: a key exchange message must have created its session
+    /// before the chat message behind it looks that session up. The channel is bounded; when
+    /// it is full the mailbox polling loop waits, which is the backpressure wanted.
+    /// </summary>
+    private readonly System.Threading.Channels.Channel<MailboxMessage> _incomingMessages =
+        System.Threading.Channels.Channel.CreateBounded<MailboxMessage>(
+            new System.Threading.Channels.BoundedChannelOptions(1024)
+            {
+                SingleReader = true,
+                FullMode = System.Threading.Channels.BoundedChannelFullMode.Wait
+            });
+
+    private readonly Task _incomingMessageRouting;
 
     /// <summary>
     /// Gets whether the client is currently listening for incoming messages.
@@ -87,14 +107,15 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
             // Create key manager
             _keyManager = new KeyManager(_cryptoProvider);
 
-            // Create protocols
-            var x3dhProtocol = new X3DHProtocol(_cryptoProvider);
+            // Create protocols. The handshake policy is resolved first so that a key exchange
+            // mode the client cannot honour stops construction instead of being ignored.
+            _x3dhProtocol = new X3DHProtocol(_cryptoProvider, CreateHandshakePolicy());
             var doubleRatchetProtocol = new DoubleRatchetProtocol();
 
             // Create session manager
             _sessionManager = new SessionManager(
                 _cryptoProvider,
-                x3dhProtocol,
+                _x3dhProtocol,
                 doubleRatchetProtocol,
                 _identityKeyPair,
                 _options.SessionStoragePath);
@@ -115,12 +136,14 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
             _mailboxManager = new MailboxManager(_identityKeyPair, _transport, doubleRatchetProtocol, _cryptoProvider);
 
             // Wire up mailbox manager events
+            _incomingMessageRouting = Task.Run(RouteIncomingMailboxMessagesAsync);
             _mailboxManager.MessageReceived += OnMailboxMessageReceived;
 
             // Initialize diagnostics system - lazy initialization
             _diagnostics = new Lazy<ILibEmiddleDiagnostics?>(() =>
             {
-                var diagnosticsImpl = new LibEmiddleDiagnostics();
+                Uri.TryCreate(_options.ServerEndpoint, UriKind.Absolute, out Uri? serverEndpoint);
+                var diagnosticsImpl = new LibEmiddleDiagnostics(_options.KeyExchangeMode, serverEndpoint);
 
                 // Record client initialization event
                 diagnosticsImpl.RecordEvent(Domain.Diagnostics.DiagnosticEvent.OperationCompleted(
@@ -205,6 +228,11 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
                 LoggingManager.LogError(nameof(LibEmiddleClient), $"Error stopping listening during async disposal: {ex.Message}");
             }
         }
+
+        // Let the messages already received finish routing before the components they use go away.
+        _incomingMessages.Writer.TryComplete();
+        if (_incomingMessageRouting != null)
+            await _incomingMessageRouting.ConfigureAwait(false);
     }
 
     /// <summary>
@@ -224,6 +252,7 @@ public sealed partial class LibEmiddleClient : ILibEmiddleClient, IAsyncDisposab
                 // Async stop was already handled by DisposeAsyncCore (if called via DisposeAsync).
                 // When called directly from the synchronous Dispose() path, _isListening may
                 // still be true; we deliberately skip the async stop here to avoid blocking.
+                _incomingMessages.Writer.TryComplete();
                 _mailboxManager?.Dispose();
                 _sessionManager?.Dispose();
                 _deviceManager?.Dispose();

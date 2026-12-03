@@ -68,7 +68,9 @@ namespace LibEmiddle.API.Builders
                 .WithSecurity(security => security
                     .RequirePerfectForwardSecrecy()
                     .RequireMessageAuthentication()
-                    .SetMinimumProtocolVersion("2.5"))
+                    // The current protocol version. This is the wire protocol version
+                    // (ProtocolVersion), not the library's package version.
+                    .SetMinimumProtocolVersion($"{Domain.ProtocolVersion.MAJOR_VERSION}.{Domain.ProtocolVersion.MINOR_VERSION}"))
                 .WithLogging(logging => logging
                     .SetLogLevel(LogLevel.Warning))
                 .WithPerformance(perf => perf

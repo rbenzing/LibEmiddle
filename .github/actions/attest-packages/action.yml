@@ -1,0 +1,52 @@
+name: Attest packages
+description: >
+  Writes SHA-512 checksums and a CycloneDX SBOM next to the NuGet packages, then records
+  signed build provenance and an SBOM attestation for each package.
+
+# The calling job needs these permissions:
+#   id-token: write      (to obtain the signing identity from Sigstore)
+#   attestations: write  (to store the attestations)
+#   contents: read
+#
+# Verify a downloaded package with:
+#   gh attestation verify LibEmiddle.<version>.nupkg --repo <owner>/LibEmiddle
+#
+# The attestations are signed with Sigstore, which uses ECDSA. They show where and from
+# which commit a package was built; they are not quantum-resistant signatures.
+
+inputs:
+  packages-dir:
+    description: Directory containing the .nupkg files
+    required: true
+  build-output-dir:
+    description: Build output of the shipped library, scanned for its dependencies
+    required: false
+    default: LibEmiddle/bin/Release
+
+runs:
+  using: composite
+  steps:
+    - name: Write SHA-512 checksums
+      shell: bash
+      working-directory: ${{ inputs.packages-dir }}
+      run: sha512sum *.nupkg > SHA512SUMS
+
+    - name: Generate SBOM
+      uses: anchore/sbom-action@v0
+      with:
+        path: ${{ inputs.build-output-dir }}
+        format: cyclonedx-json
+        output-file: ${{ inputs.packages-dir }}/LibEmiddle.sbom.cdx.json
+        upload-artifact: false
+        upload-release-assets: false
+
+    - name: Attest build provenance
+      uses: actions/attest-build-provenance@v2
+      with:
+        subject-path: ${{ inputs.packages-dir }}/*.nupkg
+
+    - name: Attest SBOM
+      uses: actions/attest-sbom@v2
+      with:
+        subject-path: ${{ inputs.packages-dir }}/*.nupkg
+        sbom-path: ${{ inputs.packages-dir }}/LibEmiddle.sbom.cdx.json

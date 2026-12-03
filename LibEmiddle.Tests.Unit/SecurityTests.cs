@@ -70,10 +70,6 @@ namespace LibEmiddle.Tests.Unit
             Assert.IsNotNull(aliceSession1, "Alice's session should be updated after encryption");
             Assert.IsNotNull(encryptedMessage1, "Encrypted message should not be null");
 
-            // Add needed fields for message 1
-            encryptedMessage1.MessageId = Guid.NewGuid().ToString("N");
-            encryptedMessage1.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
             // Bob receives message 1
             var (bobSession1, decryptedMessage1) = _doubleRatchetProtocol.Decrypt(bobSession, encryptedMessage1);
             Assert.IsNotNull(bobSession1, "Bob's session should be updated after decryption");
@@ -83,10 +79,6 @@ namespace LibEmiddle.Tests.Unit
             var (bobSession2, encryptedMessage2) = _doubleRatchetProtocol.Encrypt(bobSession1, message2);
             Assert.IsNotNull(bobSession2, "Bob's session should be updated after encryption");
             Assert.IsNotNull(encryptedMessage2, "Encrypted message should not be null");
-
-            // Add needed fields for message 2
-            encryptedMessage2.MessageId = Guid.NewGuid().ToString("N");
-            encryptedMessage2.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             // Alice receives message 2
             var (aliceSession2, decryptedMessage2) = _doubleRatchetProtocol.Decrypt(aliceSession1, encryptedMessage2);
@@ -121,10 +113,6 @@ namespace LibEmiddle.Tests.Unit
             var (aliceSession3, encryptedMessage3) = _doubleRatchetProtocol.Encrypt(aliceSession2, message3);
             Assert.IsNotNull(aliceSession3, "Alice's session should be updated after encryption");
             Assert.IsNotNull(encryptedMessage3, "Encrypted message should not be null");
-
-            // Add security fields for message 3
-            encryptedMessage3.MessageId = Guid.NewGuid().ToString("N");
-            encryptedMessage3.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             var (bobSession3, decryptedMessage3) = _doubleRatchetProtocol.Decrypt(bobSession2, encryptedMessage3);
             Assert.IsNotNull(bobSession3, "Bob's session should be updated after decryption");
@@ -259,11 +247,6 @@ namespace LibEmiddle.Tests.Unit
             // Alice encrypts a message
             string message = "Secret message that should be tamper-proof";
             var (_, encryptedMessage) = _doubleRatchetProtocol.Encrypt(aliceSession, message);
-
-            // Add security fields
-            encryptedMessage.MessageId = Guid.NewGuid().ToString("N");
-            encryptedMessage.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            encryptedMessage.SessionId = sessionId;
 
             // Make sure encryption succeeded
             Assert.IsNotNull(encryptedMessage, "Encryption should succeed");
