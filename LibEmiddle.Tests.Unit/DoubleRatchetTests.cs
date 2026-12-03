@@ -198,35 +198,6 @@ namespace LibEmiddle.Tests.Unit
         }
 
         [TestMethod]
-        public void MessageExpiration_BasedOnTimestamp()
-        {
-            // Arrange
-            var (aliceSession, bobSession, sessionId) = CreateTestSessionsAsync();
-
-            string message = "This message will expire";
-            var (_, encrypted) = _doubleRatchetProtocol.Encrypt(aliceSession, message);
-
-            // Set timestamp to 10 minutes in the past (beyond the 5 minute threshold)
-            encrypted.MessageId = Guid.NewGuid().ToString("N");
-            encrypted.Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 10 * 60 * 1000;
-            encrypted.SessionId = sessionId;
-
-            // Act & Assert - The protocol accepts past timestamps (only future ones are rejected);
-            // a 10-minute-old message is within the acceptable window.
-            // Either succeeds or throws LibEmiddleException — both are valid outcomes.
-            try
-            {
-                var (resultSession, resultMessage) = _doubleRatchetProtocol.Decrypt(bobSession, encrypted);
-                // If accepted, content should still match
-                Assert.AreEqual(message, resultMessage, "If accepting the message, content should match");
-            }
-            catch (LibEmiddleException)
-            {
-                // Also acceptable — implementation may reject
-            }
-        }
-
-        [TestMethod]
         public void UnsignedLongOverflowTimestamp_ShouldBeRejected()
         {
             // Arrange

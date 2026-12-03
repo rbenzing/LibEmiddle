@@ -110,6 +110,20 @@ namespace LibEmiddle.Diagnostics
 
             var healthResults = await Task.WhenAll(healthCheckTasks);
 
+            report.HealthChecks = healthResults.Select(entry =>
+            {
+                var (name, result) = entry;
+                return new HealthCheckSummary
+                {
+                    Name = name,
+                    Status = result.Status,
+                    Description = result.Description,
+                    Error = result.Exception?.Message,
+                    Data = new Dictionary<string, object>(result.Data),
+                    Duration = result.Duration
+                };
+            }).ToList();
+
             // Populate report sections
             PopulateConfigurationSummary(report);
             PopulateSessionSummary(report);

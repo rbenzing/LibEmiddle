@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-02
+
+### Added
+
+- **`DiagnosticReport.HealthChecks`**, a `HealthCheckSummary` for each health check: its
+  name, status, description, error, data and duration.
+
+### Fixed
+
+- **A listening client lost every message that arrived after it started listening**, with
+  the HTTP and in-memory transports. Once listening, a transport fetches its mailbox itself,
+  marks what it fetches as read and raises an event. Nothing took the messages from that
+  event, so they were marked as read and never delivered; only messages already waiting when
+  listening started got through. The client now takes messages from the transport's event as
+  well as from its own poll, and announces each one once, in arrival order.
+- **The HTTP and in-memory transports discarded every key exchange message**, so a session
+  could not be established through either. They require a valid encrypted payload, and a key
+  exchange message has none: its handshake is carried in metadata. They now accept a key
+  exchange message that carries handshake metadata. Every other message type still needs a
+  valid payload.
+- **A diagnostic report did not contain its health check results.** Generating a report ran
+  every registered health check and then threw the results away, so a failing check was
+  invisible in the report it was run for. A check that throws is recorded as critical.
+- **A diagnostic report gave its client version as `2.5.0`**, whatever the version. It is
+  now the version of the library that produced the report.
+- **Key derivation from empty key material returned a key anyone could compute.** Given no
+  input keying material, HKDF-SHA-256 quietly used the protocol version string in its place,
+  so the "derived" key depended only on public values and looked like any other key.
+  `Sodium.HkdfDerive` and `CryptoProvider.DeriveKey` now throw `ArgumentException` instead.
+  No code in the library called them that way.
+- **The key store's in-memory cache was not safe to use from several threads.** A client
+  shares one key store between its sessions, devices and identity, which read and write it
+  concurrently, and the cache was a plain dictionary. It is now a concurrent one. No failure
+  from this was reproduced; the fix follows from the dictionary's documented limits.
+
+### Changed
+
+- **The README describes the library as it is.** Most of its samples called methods and set
+  options that do not exist, and it presented unimplemented features as available. Every
+  sample has been rewritten against the real API and run. It now says which client options
+  are applied (most are accepted and have no effect), that the client does not put chat or
+  group messages on the transport, and that releases are published on GitHub, not nuget.org.
+  The coverage badge, which claimed 90% and was not measured, is removed.
+
 ## [3.0.0] - 2026-12-02
 
 Major release: the 1:1 wire protocol and parts of the public API change incompatibly.
