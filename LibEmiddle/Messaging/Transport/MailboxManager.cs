@@ -39,6 +39,11 @@ namespace LibEmiddle.Messaging.Transport
         private bool _autoSendReceipts = true;
         private readonly SemaphoreSlim _syncLock = new(1, 1);
 
+        // Messages reach this manager from two places: its own poll, and the transport's
+        // MessageReceived event. Accepting them one at a time keeps them in arrival order.
+        private readonly SemaphoreSlim _incomingLock = new(1, 1);
+        private bool _subscribedToTransport;
+
         /// <summary>
         /// Event raised when a new message is received.
         /// </summary>
@@ -56,6 +61,17 @@ namespace LibEmiddle.Messaging.Transport
                     return;
 
                 _isRunning = true;
+
+                // A transport that is listening fetches messages itself, marks them as read
+                // and raises this event. Anything it fetches that is not taken from the event
+                // is never seen again. The subscription lasts until Dispose, so a message the
+                // transport was already handling when listening stopped is still delivered.
+                if (!_subscribedToTransport)
+                {
+                    _mailboxTransport.MessageReceived += OnTransportMessageReceived;
+                    _subscribedToTransport = true;
+                }
+
                 _pollingTask = Task.Run(() => PollForMessagesAsync(_cts.Token));
                 _sendingTask = Task.Run(() => ProcessOutgoingMessagesAsync(_cts.Token));
             }
@@ -504,33 +520,7 @@ namespace LibEmiddle.Messaging.Transport
 
                     foreach (var message in messages)
                     {
-                        // Use the protected method for filtering
-                        if (!ShouldProcessMessage(message))
-                            continue;
-
-                        // Add to our local store if it's new
-                        if (_incomingMessages.TryAdd(message.Id, message))
-                        {
-                            // Mark as delivered
-                            message.IsDelivered = true;
-                            message.DeliveredAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
-                            // Send delivery receipt if enabled
-                            if (_autoSendReceipts)
-                            {
-                                try
-                                {
-                                    SendReceipt(message, isDeliveryReceipt: true);
-                                }
-                                catch (Exception ex)
-                                {
-                                    LoggingManager.LogError(nameof(MailboxManager), $"Error sending delivery receipt: {ex.Message}");
-                                }
-                            }
-
-                            // Raise event
-                            OnMessageReceived(message);
-                        }
+                        AcceptIncomingMessage(message);
                     }
 
                     // Wait for next poll
@@ -554,6 +544,60 @@ namespace LibEmiddle.Messaging.Transport
                         break; // Cancellation requested
                     }
                 }
+            }
+        }
+
+        private void OnTransportMessageReceived(object? sender, MailboxMessageReceivedEventArgs e)
+        {
+            try
+            {
+                AcceptIncomingMessage(e.Message);
+            }
+            catch (Exception ex)
+            {
+                // The transport marks the message as read once this handler returns, whatever
+                // happened here, so a failure must at least be visible.
+                LoggingManager.LogError(nameof(MailboxManager), $"Error accepting message {e.Message.Id} from the transport: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Takes a message fetched from the transport: stores it, acknowledges it and raises
+        /// <see cref="MessageReceived"/>. A message that is not for this identity, has expired
+        /// or was already accepted is ignored, so the same message arriving both from the
+        /// poll and from the transport's event is announced once.
+        /// </summary>
+        private void AcceptIncomingMessage(MailboxMessage message)
+        {
+            if (!ShouldProcessMessage(message))
+                return;
+
+            _incomingLock.Wait();
+            try
+            {
+                if (!_incomingMessages.TryAdd(message.Id, message))
+                    return;
+
+                message.IsDelivered = true;
+                message.DeliveredAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+                if (_autoSendReceipts)
+                {
+                    try
+                    {
+                        SendReceipt(message, isDeliveryReceipt: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        LoggingManager.LogError(nameof(MailboxManager), $"Error sending delivery receipt: {ex.Message}");
+                    }
+                }
+
+                OnMessageReceived(message);
+            }
+            finally
+            {
+                _incomingLock.Release();
             }
         }
 
@@ -679,8 +723,14 @@ namespace LibEmiddle.Messaging.Transport
         public void Dispose()
         {
             Stop();
+            if (_subscribedToTransport)
+            {
+                _mailboxTransport.MessageReceived -= OnTransportMessageReceived;
+                _subscribedToTransport = false;
+            }
             _cts.Dispose();
             _syncLock.Dispose();
+            _incomingLock.Dispose();
         }
     }
 

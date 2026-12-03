@@ -19,8 +19,9 @@ namespace LibEmiddle.KeyManagement
         private const string KEY_FILE_EXTENSION = ".key";
         private const string DATA_FILE_EXTENSION = ".data";
 
-        // In-memory cache of loaded keys to reduce disk access
-        private readonly Dictionary<string, byte[]> _keyCache = [];
+        // In-memory cache of loaded keys to reduce disk access. One store is shared by
+        // everything a client does, so it is read and written from several threads at once.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _keyCache = new();
 
         /// <summary>
         /// Initializes a new instance of the KeyStorage class.
@@ -223,7 +224,7 @@ namespace LibEmiddle.KeyManagement
                     SecureDeleteFile(encryptionKeyPath);
 
                 // Remove from cache if present
-                _keyCache.Remove(keyId);
+                _keyCache.TryRemove(keyId, out _);
 
                 return true;
             }

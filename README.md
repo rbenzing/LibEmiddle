@@ -2,93 +2,88 @@
 
 <div align="center">
 
-[![Build](https://img.shields.io/badge/build-passing-brightgreen?style=for-the-badge)]()
-[![Coverage](https://img.shields.io/badge/coverage-90%25-brightgreen?style=for-the-badge)]()
+[![Build](https://img.shields.io/github/actions/workflow/status/rbenzing/LibEmiddle/dotnet.yml?branch=main&style=for-the-badge&label=build)](https://github.com/rbenzing/LibEmiddle/actions/workflows/dotnet.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg?style=for-the-badge)](./LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20%7C%2010.0-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
-[![Version](https://img.shields.io/badge/version-2.7.0-blue?style=for-the-badge)]()
+[![Version](https://img.shields.io/badge/version-3.1.0-blue?style=for-the-badge)](CHANGELOG.md)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/russellbenzing)
 
 **Secure end-to-end encryption for .NET — modern cryptographic protocols, production-ready**
 
 🔒 **End-to-End Encrypted** • 🔑 **X3DH + Double Ratchet** • 📱 **Multi-Device** • 🏢 **Enterprise-Ready**
 
-[Quick Start](#-quick-start) • [Features](#-core-features) • [Documentation](#-documentation) • [License](#-license)
+[Quick Start](#-quick-start) • [Features](#-core-features) • [Feature Maturity](#-feature-maturity) • [Documentation](#-documentation) • [License](#-license)
 
 </div>
 
 ---
 
-A comprehensive, production-ready end-to-end encryption library for .NET applications implementing modern cryptographic protocols with a focus on security, privacy, and usability. Now with advanced features including opt-in hybrid post-quantum key exchange, WebRTC transport, message batching, and enterprise-grade monitoring capabilities.
+An end-to-end encryption library for .NET that implements X3DH key agreement and the Double
+Ratchet over libsodium, with an opt-in hybrid post-quantum handshake, group messaging and
+multi-device linking.
+
+Parts of the public API are not implemented yet, and the client applies only some of its
+options. [Feature Maturity](#-feature-maturity) is the authoritative list; read it before
+depending on anything beyond session encryption.
 
 ---
 
 ## 🚀 Quick Start
 
 ```csharp
-// Install via NuGet
-// dotnet add package LibEmiddle --version 2.7.0
-
+// See Installation below for how to get the package.
+using LibEmiddle.Abstractions;
 using LibEmiddle.API;
+using LibEmiddle.Domain;
 using LibEmiddle.Domain.Enums;
 
-// Configure the client
 var options = new LibEmiddleClientOptions
 {
     TransportType = TransportType.Http,
-    ServerEndpoint = "https://your-server.com",
-    EnableMultiDevice = true,
-    EnableMessageHistory = true
+    ServerEndpoint = "https://your-server.com"
 };
 
-// Create and initialize the client
-using var client = new LibEmiddleClient(options);
+await using var client = new LibEmiddleClient(options);
 await client.InitializeAsync();
 
-// Start a secure conversation
-var chatSession = await client.CreateChatSessionAsync(recipientPublicKey, "user123");
-var encryptedMessage = await chatSession.EncryptAsync("Hello, secure world!");
+// Open a session from the recipient's published key bundle and encrypt a message.
+IChatSession session = await client.CreateChatSessionAsync(recipientBundle);
+EncryptedMessage? encrypted = await session.EncryptAsync("Hello, secure world!");
 ```
+
+[Individual Chat Sessions](#-individual-chat-sessions) shows both sides of a conversation.
 
 ---
 
 ## ✨ Core Features
 
-### 🔒 Advanced Cryptographic Protocols
+### 🔒 Cryptographic Protocols
 
 - **X3DH Key Exchange** - Extended Triple Diffie-Hellman for secure initial key agreement
 - **Double Ratchet Algorithm** - Continuous key rotation for forward secrecy
-- **AES-GCM Encryption** - Authenticated encryption with strong integrity guarantees
+- **AES-256-GCM Encryption** - Authenticated encryption of every message, including its header
 - **Ed25519 & X25519** - Modern elliptic curve cryptography for digital signatures and key exchange
 - **Hybrid Post-Quantum Key Exchange** - Opt-in X25519 + ML-KEM-1024 handshake with Ed25519 + ML-DSA-87 signed prekeys; see [Post-Quantum Cryptography](#-post-quantum-cryptography) for what it does and does not cover
-- **Advanced Key Rotation** - Sophisticated key rotation policies and monitoring
 - **Replay Attack Protection** - Per-sender message ID deduplication in both chat and group sessions
 - **Post-Removal Forward Secrecy** - Group chain key rotated immediately on member removal
-- **Out-of-Order Delivery** - Signal `PN` header field lets messages that arrive across a ratchet step still decrypt (v2.7)
+- **Out-of-Order Delivery** - Skipped message keys are retained across DH ratchet steps, and the Signal `PN` header field lets messages that arrive across a ratchet step still decrypt
 
 ### 💬 Communication Patterns
 
-- **One-to-One Messaging** - Secure private conversations with forward secrecy
-- **Group Messaging** - Efficient encrypted group chats with advanced member management
-- **Multi-Device Support** - Seamless synchronization with encrypted persistent device list
-- **Asynchronous Communication** - Robust mailbox system with delivery and read receipts
-- **Message Batching** - Efficient bulk messaging with compression support (v2.5)
-- **Flexible Transport Layer** - HTTP and InMemory transports (WebRTC planned for v3.0)
-- **Out-of-Order Tolerance** - Skipped message keys are retained across DH ratchet steps, so delayed or reordered messages still decrypt
+- **One-to-One Messaging** - Private conversations with forward secrecy and post-compromise recovery
+- **Group Messaging** - Sender-key group encryption with member management
+- **Multi-Device Support** - Device linking, sync messages and revocation, with an encrypted persistent device list
+- **Mailbox Transports** - HTTP and in-memory transports, or your own `IMailboxTransport`
+- **Automatic Receiving** - Key exchanges that arrive through the transport are answered and chat messages are routed to their session, in arrival order
 
 ### 🏗️ Architecture Highlights
 
-- **Unified Client API** - Single `LibEmiddleClient` for all operations (`IAsyncDisposable` support)
-- **Modular Design** - Pluggable transport, storage, and crypto providers
-- **Session Management** - Automatic session persistence and recovery with backup capabilities
+- **Unified Client API** - Single `LibEmiddleClient` for all operations (`IAsyncDisposable`)
+- **Pluggable Transport** - Supply your own `IMailboxTransport` through `CustomTransport`
+- **Session Persistence** - Sessions are saved encrypted and restored across restarts
 - **Structured Exceptions** - `LibEmiddleException` with typed `LibEmiddleErrorCode` for precise error handling
-- **Event-Driven** - Real-time message handling with comprehensive events
-- **Feature Flags** - Gradual rollout and configuration of new capabilities (v2.5)
-- **Enterprise Monitoring** - Built-in diagnostics, plus retry / circuit-breaker / timeout via `ResilienceManager`
-
-> **Note**: connection pooling, session backup, advanced key-rotation scheduling and WebRTC transport
-> are present as **API stubs only** — they satisfy their interfaces but perform no
-> real work. See [Feature Maturity](#-feature-maturity) before depending on them.
+- **Events** - `ChatSessionEstablished`, `MessageReceived` and per-session `StateChanged`
+- **Diagnostics** - Health metrics, health checks and an event log through `client.Diagnostics`
 
 ---
 
@@ -105,11 +100,11 @@ IChatSession aliceSession = await alice.CreateChatSessionAsync(bobBundle);
 MailboxMessage keyExchange = alice.CreateKeyExchangeMessage(aliceSession);
 
 // Bob answers it, which creates the same session on his side.
-IChatSession bobSession = await bob.ProcessKeyExchangeMessageAsync(keyExchange);
+IChatSession? bobSession = await bob.ProcessKeyExchangeMessageAsync(keyExchange);
 
 // Either side can now encrypt; the other decrypts.
-EncryptedMessage message = await aliceSession.EncryptAsync("Hello Bob!");
-string text = await bob.ProcessChatMessageAsync(message);
+EncryptedMessage? message = await aliceSession.EncryptAsync("Hello Bob!");
+string? text = await bob.ProcessChatMessageAsync(message!);
 ```
 
 When the messages travel through the client's transport instead, Bob does not call
@@ -120,164 +115,146 @@ Deliver the `EncryptedMessage` exactly as produced: its header is authenticated,
 changed on the way makes the message fail to decrypt.
 
 ```csharp
-// First contact: supply the recipient's full X3DHPublicBundle as UTF-8 JSON bytes.
-// The library caches the bundle for future lookups by identity key.
-byte[] bundleBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(recipientBundle));
-var chatSession = await client.CreateChatSessionAsync(
-    bundleBytes,
+// Session options are set when the session is created.
+IChatSession session = await client.CreateChatSessionAsync(
+    recipientBundle,
     recipientUserId: "alice@example.com",
     options: new ChatSessionOptions
     {
-        RotationStrategy = KeyRotationStrategy.Aggressive,
-        EnableMessageHistory = true
+        RotationStrategy = KeyRotationStrategy.Standard,
+        TrackMessageHistory = true
     });
 
-// Subsequent contacts: a bare 32-byte identity key is sufficient
-// (the bundle is looked up from the local cache).
-var chatSession = await client.CreateChatSessionAsync(
-    recipientPublicKey,   // 32-byte Ed25519 identity key
-    recipientUserId: "alice@example.com",
-    options: new ChatSessionOptions { RotationStrategy = KeyRotationStrategy.Standard });
+// Encrypt and decrypt with the session directly.
+EncryptedMessage? outgoing = await session.EncryptAsync("Hello Alice!");
+string? incomingText = await session.DecryptAsync(incomingEncryptedMessage);
 
-// Send encrypted messages
-var encryptedMessage = await chatSession.EncryptAsync("Hello Alice!");
-
-// Receive and decrypt messages
-var decryptedMessage = await chatSession.DecryptAsync(incomingEncryptedMessage);
-Console.WriteLine($"Received: {decryptedMessage}");
-
-// Send message directly by recipient key (creates session if needed)
-var directMessage = await client.SendChatMessageAsync(
-    recipientPublicKey,
-    "Direct message without explicit session creation");
-
-// Handle incoming messages with events
-chatSession.MessageReceived += (sender, args) =>
+// Raised for each message the client routes to this session from its transport.
+session.MessageReceived += (sender, args) =>
 {
-    Console.WriteLine($"New message: {args.DecryptedContent}");
+    Console.WriteLine($"New message: {args.Message}");
 };
+
+// What this session has sent and received, if history tracking is on.
+IReadOnlyCollection<MessageRecord> history = session.GetMessageHistory(limit: 50);
 ```
+
+`CreateChatSessionAsync` also accepts the recipient's 32-byte Ed25519 identity key in place of
+a bundle. It then uses the bundle cached from an earlier session with that recipient, or
+fetches one from the transport if the transport implements `IKeyBundleTransport`. Neither
+built-in transport does, so with them the first session needs the bundle itself.
 
 ---
 
 ## 🚀 Multi-Device Management
 
 ```csharp
-// Enable multi-device support in client options
-var options = new LibEmiddleClientOptions
+// On the main device: register the new device, then create a link message for it.
+mainDevice.DeviceManager.AddLinkedDevice(newDevicePublicKey);
+EncryptedMessage linkMessage = mainDevice.CreateDeviceLinkMessage(newDevicePublicKey);
+
+// On the new device: accept the link only from the main device you expect.
+bool linked = newDevice.ProcessDeviceLinkMessage(linkMessage, mainDevicePublicKey);
+
+// Send data to every linked device.
+byte[] syncData = Encoding.UTF8.GetBytes("Session data to sync");
+foreach (var (deviceId, syncMessage) in mainDevice.CreateSyncMessages(syncData))
 {
-    EnableMultiDevice = true,
-    MaxLinkedDevices = 5
-};
-
-using var client = new LibEmiddleClient(options);
-await client.InitializeAsync();
-
-// Link a new device
-var linkMessage = client.CreateDeviceLinkMessage(newDevicePublicKey);
-
-// Process device link on the new device
-var success = await client.ProcessDeviceLinkMessageAsync(linkMessage);
-
-// Synchronize data across devices
-var syncData = Encoding.UTF8.GetBytes("Session data to sync");
-var syncMessages = client.CreateSyncMessages(syncData);
-
-// Send sync messages to all linked devices
-foreach (var (deviceId, message) in syncMessages)
-{
-    await client.SendToDeviceAsync(deviceId, message);
+    await mainDevice.SendToDeviceAsync(deviceId, syncMessage);
 }
 
-// Revoke a compromised device
-await client.RevokeDeviceAsync(compromisedDevicePublicKey, "Device lost");
+// Revoke a lost device. Deliver the signed revocation to your other devices, which apply
+// it with DeviceManager.ProcessDeviceRevocationMessage.
+DeviceRevocationMessage revocation =
+    mainDevice.DeviceManager.CreateDeviceRevocationMessage(lostDevicePublicKey, "Device lost");
 ```
 
 ---
 
-## 🔐 Enhanced Group Messaging
+## 🔐 Group Messaging
+
+Each member encrypts with their own sender key, which the other members learn from a signed
+distribution message.
 
 ```csharp
-// Create a new group
-var groupSession = await client.CreateGroupAsync(
+// Alice creates the group and adds Bob.
+IGroupSession aliceGroup = await alice.CreateGroupAsync(
     groupId: "team-secure-chat",
     groupName: "Development Team",
     options: new GroupSessionOptions
     {
         RotationStrategy = KeyRotationStrategy.Standard,
-        MaxMembers = 50
+        MaxGroupSize = 50
     });
+await aliceGroup.AddMemberAsync(bob.IdentityPublicKey);
 
-// Add members to the group
-await groupSession.AddMemberAsync(member1PublicKey, MemberRole.Admin);
-await groupSession.AddMemberAsync(member2PublicKey, MemberRole.Member);
+// Bob joins with Alice's distribution message, and gives Alice his own.
+IGroupSession bobGroup = await bob.JoinGroupAsync(aliceGroup.CreateDistributionMessage());
+aliceGroup.ProcessDistributionMessage(bobGroup.CreateDistributionMessage());
 
-// Send encrypted group messages
-var encryptedGroupMessage = await client.SendGroupMessageAsync(
-    "team-secure-chat",
-    "Confidential team discussion");
+// Alice encrypts for the group; Bob decrypts.
+EncryptedGroupMessage? groupMessage =
+    await alice.SendGroupMessageAsync("team-secure-chat", "Confidential team discussion");
+string? groupText = await bob.ProcessGroupMessageAsync(groupMessage!);
 
-// Join an existing group using distribution message
-var joinedGroup = await client.JoinGroupAsync(distributionMessage);
-
-// Handle group events
-groupSession.MemberAdded += (sender, args) =>
-{
-    Console.WriteLine($"Member {args.MemberPublicKey} joined the group");
-};
-
-groupSession.MessageReceived += (sender, args) =>
-{
-    Console.WriteLine($"Group message: {args.DecryptedContent}");
-};
-
-// Rotate group keys (admin only)
-await groupSession.RotateKeysAsync();
-
-// Leave the group
-await client.LeaveGroupAsync("team-secure-chat");
+// Administration
+await aliceGroup.ChangeMemberRoleAsync(bob.IdentityPublicKey, MemberRole.Admin);
+await aliceGroup.RotateKeyAsync();
+await bob.LeaveGroupAsync("team-secure-chat");
 ```
+
+With more than two members, every member processes every other member's distribution message.
+Delivering distribution messages and group messages between members is the application's job:
+`SendGroupMessageAsync` encrypts and returns the message, and group messages that arrive
+through the client's transport are not routed. Pass them to `ProcessGroupMessageAsync`.
 
 ---
 
 ## 📬 Mailbox Transport System
 
-LibEmiddle uses a flexible **mailbox transport system** for asynchronous encrypted message delivery. The transport layer handles message routing while encryption is managed by the Double Ratchet protocol.
+A mailbox transport carries already-encrypted messages between clients. It never sees
+plaintext or keys.
 
 ### Transport Types
 
 #### InMemory Transport (Testing & Development)
 
 ```csharp
-// Perfect for testing and local development
 var options = new LibEmiddleClientOptions
 {
     TransportType = TransportType.InMemory
 };
 
-using var client = new LibEmiddleClient(options);
+await using var client = new LibEmiddleClient(options);
 await client.InitializeAsync();
 ```
 
-#### HTTP Transport (Production)
+#### HTTP Transport
 
 ```csharp
-// Production-ready HTTP REST API transport
 var options = new LibEmiddleClientOptions
 {
     TransportType = TransportType.Http,
-    ServerEndpoint = "https://messaging-server.example.com/api",
-    NetworkTimeoutMs = 30000,
-    EnableStrictCertificateValidation = true,
-
-    CustomHeaders = new Dictionary<string, string>
-    {
-        ["Authorization"] = "Bearer your-jwt-token"
-    }
+    ServerEndpoint = "https://messaging-server.example.com/api"
 };
 
-using var client = new LibEmiddleClient(options);
+await using var client = new LibEmiddleClient(options);
 await client.InitializeAsync();
+```
+
+The client builds this transport with a default `HttpClient`. To set request headers (such as
+`Authorization`), timeouts or certificate handling, build the transport yourself and pass it
+in. Keep the reference: you also send through it.
+
+```csharp
+var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+httpClient.DefaultRequestHeaders.Authorization =
+    new AuthenticationHeaderValue("Bearer", "your-jwt-token");
+
+var transport = new HttpMailboxTransport(
+    new CryptoProvider(), httpClient, "https://messaging-server.example.com/api");
+
+var options = new LibEmiddleClientOptions { CustomTransport = transport };
 ```
 
 ### Receiving Messages
@@ -314,145 +291,114 @@ await client.StopListeningAsync();
 
 ### Sending Messages
 
-```csharp
-// Send a message (automatically encrypted with Double Ratchet)
-await client.SendChatMessageAsync(recipientPublicKey, "Hello!");
+The client does not put chat messages on the transport. `SendChatMessageAsync` and
+`IChatSession.EncryptAsync` encrypt and return the message; sending it is the application's
+job, through the same transport the client was given:
 
-// Or use ChatSession for more control (requires bundle cached or pass bundleBytes on first use)
-var session = await client.CreateChatSessionAsync(recipientPublicKey, "user@example.com");
-await client.SendChatMessageAsync(recipientPublicKey, "Secure message");
+```csharp
+IChatSession session = await client.CreateChatSessionAsync(recipientBundle);
+
+// A new session: the recipient needs the key exchange message first.
+await transport.SendMessageAsync(client.CreateKeyExchangeMessage(session));
+
+// Then each message, unchanged.
+EncryptedMessage? encrypted = await session.EncryptAsync("Hello!");
+await transport.SendMessageAsync(
+    new MailboxMessage(recipientBundle.IdentityKey!, client.IdentityPublicKey, encrypted!)
+    {
+        Type = MessageType.Chat
+    });
 ```
+
+`IChatSession.SendMessageAsync` is not implemented and throws `NotSupportedException`.
 
 ### Architecture Overview
 
 ```
-Application → LibEmiddleClient → ChatSession → MailboxManager (encrypts)
-    → IMailboxTransport → HttpMailboxTransport → Server
-```
+Send:     application → IChatSession.EncryptAsync → EncryptedMessage
+              → MailboxMessage → IMailboxTransport.SendMessageAsync → server
 
-**Key Point**: Only `MailboxManager` handles encryption/decryption. Transport layers work with already-encrypted messages.
+Receive:  server → IMailboxTransport → LibEmiddleClient (routes in arrival order)
+              → key exchange: session created, ChatSessionEstablished raised
+              → chat message: decrypted by its session, MessageReceived raised
+```
 
 For a complete guide, see [Mailbox Transport Guide](Documentation/Mailbox-Transport-Guide.md) and [Message Flow Diagram](Documentation/Message-Flow-Sequence.md).
 
 ---
 
-## 🔒 Advanced Configuration
+## 🔒 Configuration
 
 ```csharp
-// Comprehensive client configuration
 var options = new LibEmiddleClientOptions
 {
-    // Storage configuration
-    IdentityKeyPath = "keys/identity.key",
-    SessionStoragePath = "data/sessions",
-    KeyStoragePath = "data/keys",
+    // Names this client's identity in the key store. It is a label, not a file location:
+    // use a different value for each identity kept on the same machine.
+    IdentityKeyPath = "alice",
 
-    // Transport settings
+    // Where session files are written. Left unset, the default per-user data directory.
+    SessionStoragePath = "data/sessions",
+
+    // Transport: a built-in one, or your own through CustomTransport.
     TransportType = TransportType.Http,
     ServerEndpoint = "https://api.example.com",
-    NetworkTimeoutMs = 30000,
 
-    // Security policies
-    SecurityPolicy = new SecurityPolicyOptions
-    {
-        RequirePerfectForwardSecrecy = true,
-        RequireMessageAuthentication = true,
-        MinimumProtocolVersion = "2.0",
-        AllowInsecureConnections = false
-    },
+    // Classical (default) or Hybrid. See Post-Quantum Cryptography.
+    KeyExchangeMode = KeyExchangeMode.Classical,
 
-    // Key management
-    DefaultRotationStrategy = KeyRotationStrategy.Aggressive,
-    MaxOneTimePreKeys = 100,
-    MaxSkippedMessageKeys = 1000,
-    EnableAutomaticKeyRotation = true,
-
-    // Multi-device support
-    EnableMultiDevice = true,
-    MaxLinkedDevices = 10,
-
-    // Performance and reliability
-    EnableMessageHistory = true,
-    MaxMessageHistoryPerSession = 1000,
-    EnableSecureMemory = true,
-    EnableSessionPersistence = true,
-
-    // Retry configuration
-    RetryOptions = new RetryOptions
-    {
-        MaxRetries = 3,
-        BaseDelayMs = 1000,
-        MaxDelayMs = 30000,
-        BackoffMultiplier = 2.0
-    }
+    // The oldest protocol version a peer may speak. "3.0" is the default.
+    SecurityPolicy = new SecurityPolicyOptions { MinimumProtocolVersion = "3.0" }
 };
 
-using var client = new LibEmiddleClient(options);
+await using var client = new LibEmiddleClient(options);
 ```
+
+> ⚠️ **These, with `CustomTransport`, are the only options the client applies in this
+> version.** Every other property of `LibEmiddleClientOptions` is accepted and has no effect.
+> That includes `CustomHeaders`, `NetworkTimeoutMs`, `EnableStrictCertificateValidation`,
+> `SecurityPolicy.AllowInsecureConnections`, `EnableSessionPersistence`,
+> `MaxSkippedMessageKeys`, `MaxOneTimePreKeys`, `RetryOptions`, `RateLimitOptions`,
+> `BatchingOptions`, `ResilienceOptions`, `ConnectionPoolOptions` and `WebRTCOptions`. Do not
+> rely on them: an `http://` endpoint is not refused, and sessions are always persisted.
+>
+> `TransportType.WebSocket` uses the HTTP transport. `TransportType.WebRTC` gives the
+> in-memory transport, which delivers nothing beyond the current process.
+
+Per-session behaviour is set on `ChatSessionOptions` and `GroupSessionOptions` when a session
+is created, and those are applied.
 
 ---
 
 ## 🔍 Session Management
 
 ```csharp
-// Get all active sessions
-var activeSessions = await client.GetActiveSessionsAsync();
-
-// Get specific session by ID
-var session = await client.GetSessionAsync(sessionId);
-
-// Get chat sessions with a specific user
-var userSessions = await client.GetChatSessionsAsync(userPublicKey);
-
-// Session lifecycle management
-await session.ActivateAsync();
-await session.SuspendAsync("Temporary suspension");
-await session.ResumeAsync();
-await session.TerminateAsync();
-
-// Session persistence and recovery
-await client.SaveSessionAsync(session);
-var recoveredSession = await client.LoadSessionAsync(sessionId);
-
-// Session metadata and history
-session.Metadata["custom_field"] = "value";
-var messageHistory = session.GetMessageHistory();
+// Sessions are saved as they change and restored on the next start.
+string?[] sessionIds = await client.ListSessionsAsync();
+ISession? info = await client.GetSessionInfoAsync(sessionId);
+IChatSession chat = await client.GetChatSessionAsync(sessionId);
 
 // Session events
-session.StateChanged += (sender, args) =>
+chat.StateChanged += (sender, args) =>
 {
-    Console.WriteLine($"Session {args.SessionId} state changed to {args.NewState}");
+    Console.WriteLine($"Session went from {args.PreviousState} to {args.NewState}");
 };
+
+// Lifecycle
+await chat.SuspendAsync("Temporary suspension");
+await chat.ActivateAsync();
+await chat.TerminateAsync();
+
+// History
+IReadOnlyCollection<MessageRecord>? messages = await client.GetChatMessageHistoryAsync(sessionId, limit: 50);
+int cleared = await client.ClearChatMessageHistoryAsync(sessionId);
+
+// Remove the session and its stored state
+await client.DeleteSessionAsync(sessionId);
 ```
 
 ---
 
 ## 🆕 Advanced Features
-
-### 📦 Message Batching
-
-```csharp
-// Enable message batching for improved throughput
-var options = new LibEmiddleClientOptions
-{
-    FeatureFlags = new FeatureFlags
-    {
-        EnableMessageBatching = true
-    },
-    BatchingOptions = new BatchingOptions
-    {
-        MaxBatchSize = 50,
-        BatchTimeoutMs = 1000,
-        CompressionLevel = CompressionLevel.Balanced
-    }
-};
-
-// Messages are automatically batched and compressed
-await client.SendChatMessageAsync(recipientKey, "Message 1");
-await client.SendChatMessageAsync(recipientKey, "Message 2");
-await client.SendChatMessageAsync(recipientKey, "Message 3");
-// All three messages sent in a single compressed batch
-```
 
 ### 🔐 Post-Quantum Cryptography
 
@@ -466,7 +412,7 @@ var options = new LibEmiddleClientOptions
 
 // Throws LibEmiddleException (UnsupportedConfiguration) if this platform cannot
 // provide ML-KEM and ML-DSA. It never silently falls back to classical.
-using var client = new LibEmiddleClient(options);
+await using var client = new LibEmiddleClient(options);
 ```
 
 In hybrid mode a 1:1 session key is derived from X25519 **and** ML-KEM-1024 together, the
@@ -475,7 +421,7 @@ Traffic recorded today stays confidential unless both X25519 and ML-KEM-1024 are
 
 What to know before turning it on:
 
-- **It is opt-in.** The default is `KeyExchangeMode.Classical`, which is unchanged on the wire.
+- **It is opt-in.** The default is `KeyExchangeMode.Classical`.
 - **Hybrid clients only talk to hybrid clients.** There is no negotiation and no fallback,
   so a session cannot be downgraded. Move a deployment to hybrid mode together.
 - **It needs operating system support**: a recent Windows 11 or Windows Server 2025 build,
@@ -488,81 +434,28 @@ What to know before turning it on:
 [Cryptographic-Inventory.md](Documentation/Cryptographic-Inventory.md) lists every
 algorithm in use, what remains quantum-vulnerable, and the reasoning behind the design.
 
-### 📊 Enterprise Monitoring & Diagnostics
+### 📊 Diagnostics
 
 ```csharp
-// Enable comprehensive monitoring and diagnostics
-var options = new LibEmiddleClientOptions
+ILibEmiddleDiagnostics diagnostics = client.Diagnostics!;
+
+// A report runs every health check and records each result.
+DiagnosticReport report = await diagnostics.GenerateDiagnosticReportAsync();
+Console.WriteLine($"LibEmiddle {report.ClientVersion}");
+foreach (HealthCheckSummary check in report.HealthChecks)
 {
-    FeatureFlags = new FeatureFlags
-    {
-        EnableDiagnostics = true,
-        EnableResilienceManager = true
-    },
-    ResilienceOptions = new ResilienceOptions
-    {
-        RetryPolicy = RetryPolicy.ExponentialBackoff,
-        HealthCheckIntervalMs = 30000,
-        EnableFailover = true
-    }
-};
+    Console.WriteLine($"{check.Name}: {check.Status} - {check.Description}");
+}
 
-using var client = new LibEmiddleClient(options);
-
-// Access diagnostics information
-var diagnostics = client.GetDiagnostics();
-Console.WriteLine($"Active Sessions: {diagnostics.ActiveSessions}");
-Console.WriteLine($"Messages Sent: {diagnostics.MessagesSent}");
-Console.WriteLine($"Network Quality: {diagnostics.NetworkQuality}");
-
-// Monitor resilience events
-client.ResilienceManager.ConnectionRestored += (sender, args) =>
+// Raised as soon as a critical event is recorded.
+diagnostics.CriticalEventDetected += (sender, diagnosticEvent) =>
 {
-    Console.WriteLine($"Connection restored after {args.DowntimeMs}ms");
+    Console.WriteLine($"{diagnosticEvent.Component}: {diagnosticEvent.Message}");
 };
 ```
 
-### 🏊‍♂️ Connection Pooling
-
-```csharp
-// Configure connection pooling for high-throughput scenarios
-var options = new LibEmiddleClientOptions
-{
-    ConnectionPoolOptions = new ConnectionPoolOptions
-    {
-        MinPoolSize = 5,
-        MaxPoolSize = 20,
-        ConnectionTimeoutMs = 30000,
-        IdleTimeoutMs = 300000,
-        EnableLoadBalancing = true
-    }
-};
-
-// Connections are automatically managed and reused
-using var client = new LibEmiddleClient(options);
-```
-
-### 🔄 Advanced Key Rotation
-
-```csharp
-// Configure sophisticated key rotation policies
-var rotationPolicy = new KeyRotationPolicy
-{
-    Strategy = KeyRotationStrategy.Adaptive,
-    TimeBasedRotationIntervalHours = 24,
-    MessageCountThreshold = 10000,
-    RiskBasedRotation = true,
-    BackupKeyCount = 3
-};
-
-await client.SetAdvancedKeyRotationPolicyAsync(sessionId, rotationPolicy);
-
-// Monitor key rotation events
-client.KeyRotated += (sender, args) =>
-{
-    Console.WriteLine($"Keys rotated for session {args.SessionId}: {args.RotationReason}");
-};
-```
+The network health check opens a TCP connection to the configured `ServerEndpoint` and
+contacts nothing else. Without an endpoint there is no network check.
 
 ---
 
@@ -573,6 +466,7 @@ client.KeyRotated += (sender, args) =>
 - **Symmetric Ratchet** - Every message key is derived, used once, then zeroed; used keys are never persisted
 - **DH Ratchet** - A new Diffie-Hellman ratchet step runs on receipt of a peer's new ratchet key, giving post-compromise recovery
 - **Perfect Forward Secrecy** - Past messages remain secure even if current keys are compromised
+- **One-Time Prekeys** - A one-time prekey's private key is destroyed when a handshake uses it
 - **Post-Removal Forward Secrecy** - Group chain keys rotate immediately when a member is removed
 
 > **On `KeyRotationStrategy.Standard`** (changed in v2.7): the DH ratchet advances only in response to
@@ -584,9 +478,10 @@ client.KeyRotated += (sender, args) =>
 
 ### Authentication & Integrity
 
-- **Message Authentication** - AES-256-GCM authenticates every message body
+- **Message Authentication** - AES-256-GCM authenticates every message body and, for 1:1 messages, every header field
 - **Replay Protection** - 500-entry FIFO deduplication in chat sessions, per-sender message IDs in groups
-- **Tampering Detection** - Immediate detection of ciphertext modification
+- **Timestamp Validation** - A message timestamped more than 5 minutes ahead of the receiver's clock is rejected
+- **Group Signatures** - Every group message and sender-key distribution must carry a valid Ed25519 signature
 - **Key Validation** - X25519 public keys are checked against the full libsodium small-order point blacklist
 
 ### Memory Security
@@ -600,24 +495,40 @@ client.KeyRotated += (sender, args) =>
 ## 🧪 Feature Maturity
 
 Not every type in the public surface is backed by a real implementation. This table is the
-authoritative list — treat anything marked **Stub** as unavailable.
+authoritative list. Treat anything not marked ✅ as unavailable.
 
 | Area | Status | Notes |
 |------|--------|-------|
-| X3DH + Double Ratchet | ✅ Production | Signal-compliant key agreement and ratcheting |
-| AES-256-GCM / Ed25519 / X25519 | ✅ Production | All via libsodium |
-| Chat & group sessions | ✅ Production | Replay protection, forward secrecy, member management |
-| Multi-device linking & sync | ✅ Production | Encrypted persistent device list |
-| Session persistence | ✅ Production | Argon2id-derived keys, atomic writes |
-| HTTP / InMemory transport | ✅ Production | |
-| Resilience (retry, circuit breaker, timeout) | ✅ Production | `ResilienceManager` |
-| Hybrid post-quantum key exchange | ✅ Opt-in | X25519 + ML-KEM-1024, Ed25519 + ML-DSA-87 prekey signatures, HKDF-SHA-512, for 1:1 sessions. Needs OS support for ML-KEM/ML-DSA. Group, device and transport signatures remain Ed25519 — see [Cryptographic-Inventory.md](Documentation/Cryptographic-Inventory.md) |
-| **WebRTC transport** | ⚠️ **Stub** | Echoes sent bytes back as received |
-| **Session backup manager** | ⚠️ **Stub** | Returns hardcoded checksums; writes nothing to disk |
-| **Connection pool** | ⚠️ **Stub** | Returns a connection that echoes sends as receives |
-| **Advanced key rotation scheduling** | ⚠️ **Stub** | `Task.Delay` then a synthetic result; no keys are rotated |
+| X3DH + Double Ratchet | ✅ Implemented | Signal-style key agreement and ratcheting, authenticated headers |
+| AES-256-GCM / Ed25519 / X25519 | ✅ Implemented | All via libsodium |
+| Hybrid post-quantum key exchange | ✅ Opt-in | X25519 + ML-KEM-1024, Ed25519 + ML-DSA-87 prekey signatures, HKDF-SHA-512, for 1:1 sessions. Needs OS support for ML-KEM/ML-DSA. Group, device and transport signatures remain Ed25519; see [Cryptographic-Inventory.md](Documentation/Cryptographic-Inventory.md) |
+| Chat & group sessions | ✅ Implemented | Encrypt and decrypt, replay protection, forward secrecy, member management |
+| Receiving chat through the transport | ✅ Implemented | Key exchanges answered, chat messages routed to their session in arrival order |
+| Multi-device linking & sync | ✅ Implemented | Encrypted persistent device list, signed revocation |
+| Session persistence | ✅ Implemented | Argon2id-derived keys, atomic writes |
+| HTTP / InMemory transport | ✅ Implemented | |
+| Diagnostics | ✅ Implemented | Event log, health metrics, health checks in the report |
+| **Sending through the client** | ❌ Not implemented | `SendChatMessageAsync` and `SendGroupMessageAsync` encrypt and return the message; `IChatSession.SendMessageAsync` throws. The application sends through its transport. Only `SendToDeviceAsync` uses the transport |
+| **Group messages from the transport** | ❌ Not implemented | Not routed; pass them to `ProcessGroupMessageAsync` |
+| **Most client options** | ⚠️ Not applied | See [Configuration](#-configuration) for the ones that are |
+| **Key bundle upload and fetch** | ⚠️ Custom transport only | `UploadKeyBundleAsync` / `FetchRecipientKeyBundleAsync` need a transport that implements `IKeyBundleTransport`; neither built-in transport does |
+| **WebSocket transport** | ⚠️ Not implemented | `TransportType.WebSocket` uses the HTTP transport |
+| **Message batching** | ⚠️ Not wired | `MessageBatcher` exists; the client never batches and `BatchingOptions` has no effect |
+| **Resilience (retry, circuit breaker, timeout)** | ⚠️ Not wired | An internal component the client does not use; `ResilienceOptions` has no effect |
+| **WebRTC transport** | ⚠️ Stub | Echoes sent bytes back as received. `TransportType.WebRTC` gives the in-memory transport |
+| **Session backup manager** | ⚠️ Stub | Returns hardcoded checksums; writes nothing to disk |
+| **Connection pool** | ⚠️ Stub | Returns a connection that echoes sends as receives |
+| **Advanced key rotation scheduling** | ⚠️ Stub | `Task.Delay` then a synthetic result; no keys are rotated |
 
-All stubs are targeted for real implementations in a future major release.
+---
+
+## ⬆️ Upgrading to 3.1.0
+
+No action needed for callers and no wire-format change; 3.0 and 3.1 clients interoperate.
+
+`DiagnosticReport` gained `HealthChecks`, and its `ClientVersion` is now the real library
+version. `Sodium.HkdfDerive` and `CryptoProvider.DeriveKey` now throw `ArgumentException` for
+empty key material instead of deriving a key from a public constant.
 
 ---
 
@@ -661,38 +572,35 @@ full list is in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## ⬆️ Upgrading to 2.7.0
+## ⬆️ Upgrading from 2.7.x or earlier
 
-**Breaking — password-protected key storage.** `StoreKeyAsync()` / `RetrieveKeyAsync()` now derive
-their encryption key with a fresh random Argon2id salt per stored key instead of a fixed
-application-wide salt. The stored blob layout changed from `nonce‖ciphertext` to
-`salt‖nonce‖ciphertext`, so **password-protected keys written by 2.6.x and earlier cannot be read by
-2.7.0**. Re-store any affected keys before upgrading, or keep a 2.6.x reader available to migrate
-them. Keys stored without a password are unaffected, as are session files and device lists.
+Two earlier releases also changed formats. Both apply when upgrading from 2.7.x or earlier to
+any later version.
 
-**Behavioral — `KeyRotationStrategy.Standard`.** No longer performs a send-count-based DH ratchet
-rotation; see [Forward Secrecy & Post-Compromise Security](#forward-secrecy--post-compromise-security).
-No API change and no action required.
+**2.8.0 — group signatures.** The signed format of group messages and sender-key distributions
+changed, so 2.7.x members and later members cannot verify each other's group messages. The
+failure is silent: decryption returns `null`. Upgrade all members of a group together.
 
-**Wire format — additive and backward compatible.** `EncryptedMessage` gained
-`PreviousChainLength` (the Signal `PN` header field). It defaults to `0` when absent, so 2.7.0 reads
-messages from older peers. Older peers ignore the field. Out-of-order delivery across a ratchet step
-only recovers when *both* sides run 2.7.0+.
+**2.7.0 — password-protected key storage.** `StoreKeyAsync()` / `RetrieveKeyAsync()` derive
+their encryption key with a fresh random Argon2id salt per stored key, and the stored layout
+changed from `nonce‖ciphertext` to `salt‖nonce‖ciphertext`. Password-protected keys written by
+2.6.x and earlier cannot be read by 2.7.0 or later; re-store them before upgrading. Keys stored
+without a password are unaffected, as are session files and device lists.
 
 ---
 
 ## 📦 Installation
 
-### NuGet Package
+Releases are published on the
+[GitHub releases page](https://github.com/rbenzing/LibEmiddle/releases); LibEmiddle is not on
+nuget.org. Each release carries three packages (`LibEmiddle`, `LibEmiddle.Abstractions` and
+`LibEmiddle.Domain`), a `SHA512SUMS` file and a CycloneDX SBOM.
+
+Download the three `.nupkg` files into a folder, then use that folder as a package source:
 
 ```bash
-dotnet add package LibEmiddle --version 2.7.0
-```
-
-### Package Manager Console
-
-```powershell
-Install-Package LibEmiddle -Version 2.7.0
+dotnet nuget add source /path/to/downloaded/packages --name libemiddle
+dotnet add package LibEmiddle --version 3.1.0
 ```
 
 ### Requirements
@@ -700,47 +608,21 @@ Install-Package LibEmiddle -Version 2.7.0
 - .NET 8.0 or .NET 10.0 (both LTS)
 - Windows, Linux, or macOS
 - libsodium native library (included in package)
+- For `KeyExchangeMode.Hybrid` only: a recent Windows 11 or Windows Server 2025 build, or
+  OpenSSL 3.5 or later
 
 ---
 
 ## 🔮 Future Roadmap
 
-### Planned Features
+Not implemented, with no release assigned:
 
-#### WebRTC Transport (Under Development)
-
-Direct peer-to-peer encrypted communication using WebRTC data channels:
-
-- Low-latency P2P messaging without server intermediaries
-- NAT traversal with ICE/STUN/TURN support
-- Adaptive bitrate based on network conditions
-- Network quality monitoring and automatic fallback
-
-**Status**: API stub only — `WebRTCTransportStub` echoes sent bytes back as received bytes. Not functional.
-
-**Target**: v3.0 release
-
-```csharp
-// Future API (not yet functional)
-var webRtcOptions = new LibEmiddleClientOptions
-{
-    TransportType = TransportType.WebRTC,
-    WebRTCOptions = new WebRTCOptions
-    {
-        ICEServers = new[] { "stun:stun.l.google.com:19302" },
-        EnableAdaptiveBitrate = true
-    }
-};
-```
-
-#### Other Planned Enhancements
-
-- Real-time presence indicators
-- Message search and indexing
-- Advanced group permissions and roles
-- Cross-platform push notifications
-- Server-side message filtering
-- WebSocket transport with server push (alternative to polling)
+- **Sending through the client** - chat and group messages put on the transport by the client
+- **Applying the remaining client options** - or rejecting the ones that cannot be honoured
+- **WebRTC transport** - peer-to-peer delivery over WebRTC data channels. Today
+  `WebRTCTransportStub` only echoes sent bytes back
+- **WebSocket transport** - server push in place of polling
+- **Session backup, connection pooling and scheduled key rotation** - currently stubs
 
 ---
 
@@ -756,7 +638,7 @@ See [LICENSE](LICENSE) file for details or visit https://www.gnu.org/licenses/ag
 
 ## 🤝 Contributing
 
-We welcome contributions! Please see our [contributing guidelines](CONTRIBUTING.md) and:
+Contributions are welcome. Please follow the [Code of Conduct](CODE-OF-CONDUCT.md) and:
 
 1. Fork the repository
 2. Create a feature branch
@@ -770,20 +652,25 @@ We welcome contributions! Please see our [contributing guidelines](CONTRIBUTING.
 
 ## 📚 Documentation
 
-The [Documentation/](Documentation/) folder contains comprehensive technical documentation including:
+The [Documentation/](Documentation/) folder contains the technical documentation:
 
-- **Mailbox Transport Guide**: Complete guide to the mailbox transport system ([Mailbox-Transport-Guide.md](Documentation/Mailbox-Transport-Guide.md))
-- **Message Flow Diagrams**: Mermaid sequence diagrams showing complete message flow ([Message-Flow-Sequence.md](Documentation/Message-Flow-Sequence.md))
-- **Architecture Diagrams**: Full system architecture and component interactions
-- **Sequence Diagrams**: Detailed protocol flows for all major operations
-  - 1-to-1 Chat establishment and messaging
-  - Group Chat creation and management
-  - Device linking and revocation processes
-  - Advanced key rotation workflows
-  - Hybrid post-quantum key exchange ([PostQuantum-KeyExchange.md](Documentation/PostQuantum-KeyExchange.md))
 - **Cryptographic Inventory**: Every algorithm in use and its post-quantum status ([Cryptographic-Inventory.md](Documentation/Cryptographic-Inventory.md))
-  - Message batching and compression flows
-- **Technical Specifications**: In-depth coverage of cryptographic protocols and security features
+- **Hybrid Post-Quantum Key Exchange**: ([PostQuantum-KeyExchange.md](Documentation/PostQuantum-KeyExchange.md))
+- **Mailbox Transport Guide**: ([Mailbox-Transport-Guide.md](Documentation/Mailbox-Transport-Guide.md))
+- **Message Flow**: ([Message-Flow-Sequence.md](Documentation/Message-Flow-Sequence.md))
+- **System Architecture**: ([Full-System-Architecture.md](Documentation/Full-System-Architecture.md))
+- **Sequence Diagrams**:
+  - 1-to-1 chat ([1-to-1-Chat-Sequence.md](Documentation/1-to-1-Chat-Sequence.md))
+  - Group chat ([Group-Chat-Sequence.md](Documentation/Group-Chat-Sequence.md))
+  - Device linking ([Device-Linking-Sequence.md](Documentation/Device-Linking-Sequence.md)) and revocation ([Device-Revocation-Sequence.md](Documentation/Device-Revocation-Sequence.md))
+  - Key rotation ([Key-Rotation-Sequence.md](Documentation/Key-Rotation-Sequence.md), [Advanced-Key-Rotation.md](Documentation/Advanced-Key-Rotation.md))
+  - Message batching ([Message-Batching.md](Documentation/Message-Batching.md))
+
+Some of these documents describe components that are stubs or not wired into the client; where
+they disagree with [Feature Maturity](#-feature-maturity), the table is right.
+
+Versioning and release rules are in [VERSIONING.md](VERSIONING.md), and the security policy in
+[SECURITY.md](SECURITY.md).
 
 ---
 

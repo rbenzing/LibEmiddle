@@ -7,8 +7,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using LibEmiddle.API;
 using LibEmiddle.Abstractions;
+using LibEmiddle.Crypto;
 using LibEmiddle.Domain;
 using LibEmiddle.Domain.Enums;
+using LibEmiddle.Messaging.Transport;
 
 namespace LibEmiddle.Tests.Unit
 {
@@ -60,10 +62,13 @@ namespace LibEmiddle.Tests.Unit
             }
         }
 
-        private static async Task<LibEmiddleClient> StartClientAsync(ClientIdentityScope scope, Mailbox mailbox = null)
+        private static Task<LibEmiddleClient> StartClientAsync(ClientIdentityScope scope, Mailbox mailbox = null) =>
+            StartClientAsync(scope, mailbox?.Transport);
+
+        private static async Task<LibEmiddleClient> StartClientAsync(ClientIdentityScope scope, IMailboxTransport transport)
         {
             LibEmiddleClientOptions options = scope.Options();
-            options.CustomTransport = mailbox?.Transport;
+            options.CustomTransport = transport;
             var client = new LibEmiddleClient(options);
             await client.InitializeAsync();
             return client;
@@ -175,6 +180,89 @@ namespace LibEmiddle.Tests.Unit
             Assert.AreEqual(0, establishedEvents,
                 "The session was handed to the application by its own call, so it is not announced as well.");
             Assert.AreEqual(1, (await bob.ListSessionsAsync()).Count(id => id == aliceSession.SessionId));
+        }
+
+        /// <summary>
+        /// A key exchange message carries its handshake in metadata and has no encrypted
+        /// payload. A transport must hand it over all the same, and must still refuse a
+        /// message of any other type that has no payload.
+        /// </summary>
+        [TestMethod]
+        public async Task KeyExchangeMessage_IsFetchedFromABuiltInTransport_AndAnEmptyChatMessageIsNot()
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using var cryptoProvider = new CryptoProvider();
+            using var transport = new InMemoryMailboxTransport(cryptoProvider);
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+            IChatSession aliceSession = await alice.CreateChatSessionAsync(await bob.GetPublicKeyBundleAsync());
+            MailboxMessage keyExchange = alice.CreateKeyExchangeMessage(aliceSession);
+            var emptyChat = new MailboxMessage(bob.IdentityPublicKey, alice.IdentityPublicKey, new EncryptedMessage()) { Type = MessageType.Chat };
+            var keyExchangeWithoutHandshake = new MailboxMessage(bob.IdentityPublicKey, alice.IdentityPublicKey, new EncryptedMessage()) { Type = MessageType.KeyExchange };
+
+            Assert.IsTrue(await transport.SendMessageAsync(keyExchange));
+            Assert.IsTrue(await transport.SendMessageAsync(emptyChat));
+            Assert.IsTrue(await transport.SendMessageAsync(keyExchangeWithoutHandshake));
+            List<MailboxMessage> fetched = await transport.FetchMessagesAsync(bob.IdentityPublicKey);
+
+            CollectionAssert.AreEqual(new[] { keyExchange.Id }, fetched.Select(m => m.Id).ToArray());
+        }
+
+        /// <summary>
+        /// The built-in transports poll their mailbox themselves once the client is listening.
+        /// What they fetch has to reach the client: a message that arrives while the client is
+        /// listening must be delivered, not only one that was already waiting when it started.
+        /// </summary>
+        [TestMethod]
+        public async Task MessagesArrivingWhileListening_ThroughABuiltInTransport_AreDelivered()
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using var cryptoProvider = new CryptoProvider();
+            // One in-memory transport shared by both clients stands in for the server.
+            var transport = new InMemoryMailboxTransport(cryptoProvider);
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope, transport);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope, transport);
+
+            string[] sent = ["first", "second"];
+            var received = new List<string>();
+            var allReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bob.ChatSessionEstablished += (_, e) =>
+            {
+                e.Session.MessageReceived += (_, message) =>
+                {
+                    lock (received)
+                    {
+                        received.Add(message.Message);
+                        if (received.Count == sent.Length)
+                            allReceived.TrySetResult();
+                    }
+                };
+            };
+            int rawMessages = 0;
+            bob.MessageReceived += (_, _) => Interlocked.Increment(ref rawMessages);
+
+            Assert.IsTrue(await bob.StartListeningAsync(pollingInterval: 1000));
+            try
+            {
+                // Bob's mailbox has been polled and found empty before anything is sent.
+                await Task.Delay(500);
+
+                IChatSession aliceSession = await alice.CreateChatSessionAsync(await bob.GetPublicKeyBundleAsync());
+                Assert.IsTrue(await transport.SendMessageAsync(alice.CreateKeyExchangeMessage(aliceSession)));
+                foreach (string text in sent)
+                    Assert.IsTrue(await transport.SendMessageAsync(ChatMessage(alice, bob, await aliceSession.EncryptAsync(text))));
+
+                await allReceived.Task.WaitAsync(Timeout);
+            }
+            finally
+            {
+                await bob.StopListeningAsync();
+            }
+
+            CollectionAssert.AreEquivalent(sent, received);
+            Assert.AreEqual(1 + sent.Length, rawMessages, "Each message is announced to the application once.");
         }
 
         [TestMethod]

@@ -19,14 +19,20 @@ namespace LibEmiddle.Domain.Diagnostics
         public string ReportId { get; set; } = Guid.NewGuid().ToString();
 
         /// <summary>
-        /// LibEmiddle client version.
+        /// The version of the LibEmiddle library that produced this report.
         /// </summary>
-        public string ClientVersion { get; set; } = "2.5.0";
+        public string ClientVersion { get; set; } =
+            typeof(DiagnosticReport).Assembly.GetName().Version?.ToString(3) ?? string.Empty;
 
         /// <summary>
         /// Current health metrics.
         /// </summary>
         public LibEmiddleHealthMetrics HealthMetrics { get; set; } = new();
+
+        /// <summary>
+        /// The result of every health check that was run for this report.
+        /// </summary>
+        public List<HealthCheckSummary> HealthChecks { get; set; } = new();
 
         /// <summary>
         /// Client configuration summary.

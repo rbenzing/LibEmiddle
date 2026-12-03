@@ -1,5 +1,6 @@
 ﻿using LibEmiddle.Abstractions;
 using LibEmiddle.Domain;
+using LibEmiddle.Domain.Enums;
 using LibEmiddle.Core;
 
 namespace LibEmiddle.Messaging.Transport;
@@ -405,7 +406,17 @@ public abstract class BaseMailboxTransport(ICryptoProvider cryptoProvider) : IMa
             return Task.FromResult(false);
         }
 
-        if (message.EncryptedPayload == null || !message.EncryptedPayload.IsValid())
+        if (message.Type == MessageType.KeyExchange)
+        {
+            // A key exchange message carries its handshake in metadata and has no encrypted
+            // payload. Whoever answers the handshake checks what the metadata contains.
+            if (message.Metadata == null || message.Metadata.Count == 0)
+            {
+                LoggingManager.LogWarning(nameof(BaseMailboxTransport), $"Key exchange message {message.Id} has no handshake data");
+                return Task.FromResult(false);
+            }
+        }
+        else if (message.EncryptedPayload == null || !message.EncryptedPayload.IsValid())
         {
             LoggingManager.LogWarning(nameof(BaseMailboxTransport), $"Message {message.Id} has invalid encrypted payload");
             return Task.FromResult(false);
