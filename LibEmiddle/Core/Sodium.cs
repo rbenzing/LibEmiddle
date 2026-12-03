@@ -670,8 +670,10 @@ public sealed partial class Sodium
         if (outputPrk.Length != 32)
             throw new ArgumentException("Output buffer must be 32 bytes for SHA256 PRK.");
 
+        // Deriving from nothing would produce a key anyone can compute, and it would look
+        // exactly like a real one. A caller with no key material has a bug to be told about.
         if (inputKeyMaterial.IsEmpty)
-            inputKeyMaterial = Encoding.UTF8.GetBytes(ProtocolVersion.FULL_VERSION);
+            throw new ArgumentException("Input keying material cannot be empty.", nameof(inputKeyMaterial));
 
         Initialize();
 

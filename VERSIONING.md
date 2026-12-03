@@ -33,7 +33,8 @@ is a major release; say so prominently in the changelog rather than hiding it in
 
 | What | Where | Notes |
 |---|---|---|
-| Package version | `<VersionPrefix>` in [`Directory.Build.props`](Directory.Build.props) | The only place. No project file sets a version. |
+| Package version | `<VersionPrefix>` in [`Directory.Build.props`](Directory.Build.props) | The only place it is set. No project file sets a version. |
+| Version shown to users | The version badge and the install command in [`README.md`](README.md) | Must state the same version. The README is packed into the package. |
 | Release notes | A `## [x.y.z] - YYYY-MM-DD` section in [`CHANGELOG.md`](CHANGELOG.md) | Must be the newest section. Do not leave entries under `[Unreleased]`. |
 | Protocol version | [`ProtocolVersion.cs`](LibEmiddle.Domain/Constants/ProtocolVersion.cs) | See below. |
 
@@ -72,6 +73,8 @@ On every pull request to `main`, the `version-check` job fails unless:
 6. If the protocol major version changed, the release is major; if the protocol version
    changed at all, the release is not a patch.
 7. No `.csproj` file sets a version of its own.
+8. `README.md` states `<VersionPrefix>` in its version badge and its install command. This
+   one is checked on every pull request, including those that change no shipped code.
 
 To run the same check before pushing:
 

@@ -240,6 +240,9 @@ namespace LibEmiddle.Crypto
             if (inputKeyMaterial == null)
                 throw new ArgumentNullException(nameof(inputKeyMaterial));
 
+            if (inputKeyMaterial.Length == 0)
+                throw new ArgumentException("Input keying material cannot be empty.", nameof(inputKeyMaterial));
+
             if (length <= 0 || length > 64)
                 throw new ArgumentOutOfRangeException(nameof(length), "Length must be between 1 and 64 bytes.");
 
