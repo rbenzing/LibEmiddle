@@ -402,3 +402,7 @@ FodyWeavers.xsd
 *.sln.iml
 # Subagent-driven development scratch (ledger, briefs, review packages)
 .superpowers/
+
+# The website: its source, and the build output that is uploaded to the web host
+/website-src/
+/Website/
