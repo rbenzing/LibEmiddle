@@ -33,7 +33,7 @@ sequenceDiagram
     Server->>Bob: Key exchange message
 
     Bob->>Bob: Refuse unless the message is hybrid and names his current prekeys
-    Bob->>Bob: Same X25519 exchanges; decapsulate the ML-KEM ciphertext
+    Bob->>Bob: Same X25519 exchanges, then decapsulate the ML-KEM ciphertext
     Bob->>Bob: Derive the same session key
 
     Note over Alice, Bob: Double Ratchet starts from the session key, using HKDF-SHA-512
