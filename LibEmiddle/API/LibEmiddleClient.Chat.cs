@@ -288,14 +288,12 @@ public sealed partial class LibEmiddleClient
     }
 
     /// <summary>
-    /// Processes a received encrypted chat message.
-    /// When the message contains a <see cref="EncryptedMessage.SenderIdentityKey"/> the
-    /// correct session is located in O(1) via the sender-key index maintained by
-    /// <see cref="SessionManager"/>. For legacy messages without that field the method
-    /// falls back to an O(n) scan over all active chat sessions.
+    /// Processes a received encrypted chat message with the session it names in
+    /// <see cref="EncryptedMessage.SessionId"/>. The header is authenticated with the
+    /// ciphertext, so a message can only be read by that session.
     /// </summary>
     /// <param name="encryptedMessage">The encrypted message to process</param>
-    /// <returns>The decrypted message content, or null if no matching session was found</returns>
+    /// <returns>The decrypted message content, or null if there is no such session or it cannot read the message</returns>
     public Task<string?> ProcessChatMessageAsync(EncryptedMessage encryptedMessage) =>
         ProcessChatMessageAsync(encryptedMessage, raiseSessionEvent: false);
 
@@ -311,99 +309,28 @@ public sealed partial class LibEmiddleClient
         EnsureInitialized();
         ArgumentNullException.ThrowIfNull(encryptedMessage);
 
-        static Task<string?> Decrypt(IChatSession chatSession, EncryptedMessage message, bool raiseEvent) =>
-            raiseEvent ? chatSession.ProcessIncomingMessageAsync(message) : chatSession.DecryptAsync(message);
+        string? sessionId = encryptedMessage.SessionId;
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            LoggingManager.LogWarning(nameof(LibEmiddleClient), "Rejected a chat message that names no session");
+            return null;
+        }
 
         try
         {
-            // --- O(1) fast path: message carries the sender's identity key ---
-            if (encryptedMessage.SenderIdentityKey != null && encryptedMessage.SenderIdentityKey.Length > 0)
+            if (await _sessionManager.GetSessionAsync(sessionId) is not IChatSession chatSession)
             {
-                if (_sessionManager.TryGetSessionIdBySenderKey(encryptedMessage.SenderIdentityKey, out var sessionId) &&
-                    sessionId != null)
-                {
-                    try
-                    {
-                        var session = await _sessionManager.GetSessionAsync(sessionId);
-                        if (session is IChatSession chatSession)
-                        {
-                            var decrypted = await Decrypt(chatSession, encryptedMessage, raiseSessionEvent);
-                            if (decrypted != null)
-                            {
-                                LoggingManager.LogInformation(nameof(LibEmiddleClient),
-                                    $"Decrypted message via O(1) routing in chat session {sessionId}");
-                                return decrypted;
-                            }
-
-                            // Decryption failed for the indexed session — reject without fallback
-                            // to avoid silently trying unrelated sessions.
-                            LoggingManager.LogWarning(nameof(LibEmiddleClient),
-                                $"Decryption failed for message in indexed session {sessionId}; rejecting message");
-                            return null;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        LoggingManager.LogError(nameof(LibEmiddleClient),
-                            $"Error decrypting message in indexed session {sessionId}: {ex.Message}");
-                        return null;
-                    }
-                }
-
-                // Sender key present but no index entry — unknown sender
-                LoggingManager.LogWarning(nameof(LibEmiddleClient),
-                    "Received message with SenderIdentityKey but no matching session found in index");
+                LoggingManager.LogWarning(nameof(LibEmiddleClient), $"Session {sessionId} is not a chat session");
                 return null;
             }
 
-            // --- O(n) fallback path: legacy messages without SenderIdentityKey ---
-            LoggingManager.LogDebug(nameof(LibEmiddleClient),
-                "Message has no SenderIdentityKey; falling back to O(n) session scan");
-
-            var sessionIds = await _sessionManager.ListSessionsAsync();
-
-            foreach (var sid in sessionIds)
-            {
-                if (sid != null && sid.StartsWith("chat-"))
-                {
-                    ISession? session = null;
-                    try
-                    {
-                        session = await _sessionManager.GetSessionAsync(sid);
-                    }
-                    catch (Exception ex)
-                    {
-                        LoggingManager.LogWarning(nameof(LibEmiddleClient),
-                            $"Could not load session {sid} during fallback scan: {ex.Message}");
-                        continue;
-                    }
-
-                    if (session is IChatSession chatSession)
-                    {
-                        string? decryptedMessage = null;
-                        try
-                        {
-                            decryptedMessage = await Decrypt(chatSession, encryptedMessage, raiseSessionEvent);
-                        }
-                        catch (Exception ex)
-                        {
-                            LoggingManager.LogDebug(nameof(LibEmiddleClient),
-                                $"Decryption attempt failed for session {sid}: {ex.Message}");
-                            continue;
-                        }
-
-                        if (decryptedMessage != null)
-                        {
-                            LoggingManager.LogInformation(nameof(LibEmiddleClient),
-                                $"Decrypted message via O(n) fallback in chat session {sid}");
-                            return decryptedMessage;
-                        }
-                    }
-                }
-            }
-
-            LoggingManager.LogWarning(nameof(LibEmiddleClient),
-                "Could not decrypt message with any existing chat session");
+            return raiseSessionEvent
+                ? await chatSession.ProcessIncomingMessageAsync(encryptedMessage)
+                : await chatSession.DecryptAsync(encryptedMessage);
+        }
+        catch (KeyNotFoundException)
+        {
+            LoggingManager.LogWarning(nameof(LibEmiddleClient), $"No chat session {sessionId} for a received message");
             return null;
         }
         catch (Exception ex)

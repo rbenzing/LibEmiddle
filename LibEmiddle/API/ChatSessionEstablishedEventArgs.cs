@@ -6,6 +6,10 @@ namespace LibEmiddle.API;
 /// Describes a chat session that was created because a peer's key exchange message arrived
 /// through the transport.
 /// </summary>
+/// <remarks>
+/// The handshake alone does not show that the peer it names sent it. Do not replace an
+/// existing conversation with this session until a message has arrived through it.
+/// </remarks>
 /// <param name="session">The new session.</param>
 public sealed class ChatSessionEstablishedEventArgs(IChatSession session) : EventArgs
 {
