@@ -19,7 +19,10 @@ public sealed partial class GroupSession
         await _sessionLock.WaitAsync();
         try
         {
-            return await RotateKeyInternalAsync();
+            bool rotated = await RotateKeyInternalAsync();
+            if (rotated)
+                await SaveStateLockedAsync();
+            return rotated;
         }
         finally
         {
@@ -63,7 +66,7 @@ public sealed partial class GroupSession
 
             // Create and process distribution message
             var distribution = CreateDistributionMessage();
-            ProcessDistributionMessage(distribution);
+            ApplyDistributionMessage(distribution);
 
             return Task.FromResult(true);
         }
@@ -102,6 +105,29 @@ public sealed partial class GroupSession
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(distribution);
 
+        _sessionLock.Wait();
+        try
+        {
+            if (!ApplyDistributionMessage(distribution))
+                return false;
+
+            // SYNC-REQUIRED: this method is synchronous. Use Task.Run to avoid deadlocks on
+            // sync contexts (ASP.NET, WPF, WinForms).
+            Task.Run(SaveStateLockedAsync).GetAwaiter().GetResult();
+            return true;
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Takes a member's sender key from a distribution message. The caller holds
+    /// <see cref="_sessionLock"/> and stores the state.
+    /// </summary>
+    private bool ApplyDistributionMessage(SenderKeyDistributionMessage distribution)
+    {
         if (distribution.GroupId != _groupId)
             return false;
 

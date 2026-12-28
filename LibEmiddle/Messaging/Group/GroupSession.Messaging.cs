@@ -5,6 +5,7 @@ using LibEmiddle.Core;
 using LibEmiddle.Crypto;
 using LibEmiddle.Domain;
 using LibEmiddle.Domain.Enums;
+using LibEmiddle.Domain.Exceptions;
 
 namespace LibEmiddle.Messaging.Group;
 
@@ -74,6 +75,7 @@ public sealed partial class GroupSession
                 byte[] dataToSign = GetMessageDataToSign(encryptedMessage);
                 encryptedMessage.Signature = Sodium.SignDetached(dataToSign, _identityKeyPair.PrivateKey);
 
+                await SaveStateLockedAsync();
                 return encryptedMessage;
             }
             finally
@@ -161,6 +163,16 @@ public sealed partial class GroupSession
                     // Register the message as seen ONLY after successful decryption so that a
                     // transient decryption failure does not permanently block a legitimate retry.
                     RecordMessageSeen(encryptedMessage);
+                    try
+                    {
+                        await SaveStateLockedAsync();
+                    }
+                    catch
+                    {
+                        // Not delivered, so it must still be accepted when it arrives again.
+                        ForgetMessage(encryptedMessage);
+                        throw;
+                    }
 
                     return plaintext;
                 }
@@ -169,7 +181,7 @@ public sealed partial class GroupSession
                     SecureMemory.SecureClear(messageKey);
                 }
             }
-            catch
+            catch (Exception ex) when (ex is not LibEmiddleException { ErrorCode: LibEmiddleErrorCode.StorageError })
             {
                 return null;
             }

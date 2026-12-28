@@ -51,5 +51,10 @@ namespace LibEmiddle.Domain.Exceptions
         /// exchange mode that is not implemented or needs platform support that is missing.
         /// </summary>
         UnsupportedConfiguration,
+
+        /// <summary>
+        /// State that has to be stored before an operation can succeed could not be stored
+        /// </summary>
+        StorageError,
     }
 }

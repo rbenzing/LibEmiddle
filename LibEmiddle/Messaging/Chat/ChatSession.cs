@@ -38,6 +38,12 @@ namespace LibEmiddle.Messaging.Chat
         /// </summary>
         internal bool CanSend => _cryptoSession.ReceiverRatchetPublicKey != null;
 
+        /// <summary>
+        /// Stores this session's state, returning false if it could not. Set by whoever
+        /// persists the session; null for a session nobody stores.
+        /// </summary>
+        private Func<ChatSession, Task<bool>>? _saveState;
+
         // Additional properties
         public DateTime CreatedAt { get; }
         public DateTime? LastMessageSentAt { get; private set; }
@@ -162,6 +168,74 @@ namespace LibEmiddle.Messaging.Chat
         public void SetInitialMessageData(InitialMessageData initialMessageData)
         {
             _initialMessageData = initialMessageData ?? throw new ArgumentNullException(nameof(initialMessageData));
+        }
+
+        /// <summary>
+        /// Has every later change to the ratchet stored by <paramref name="saveState"/>, or
+        /// stops storing them when it is null. Waits for an operation in progress.
+        /// </summary>
+        internal async Task PersistWithAsync(Func<ChatSession, Task<bool>>? saveState)
+        {
+            if (_disposedFlag == 1)
+                return;
+
+            await _sessionLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                _saveState = saveState;
+            }
+            finally
+            {
+                _sessionLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Stores the current state. Saving goes through the session so that an older state
+        /// cannot be written over the one an operation in progress is about to store.
+        /// </summary>
+        internal async Task<bool> SaveAsync()
+        {
+            await _sessionLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return _saveState != null && await _saveState(this).ConfigureAwait(false);
+            }
+            finally
+            {
+                _sessionLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Moves to the next ratchet state once it is stored. Nothing derived from a state may
+        /// reach the caller before that: after a restart the same key would be derived again.
+        /// Must be called while <see cref="_sessionLock"/> is held.
+        /// </summary>
+        private async Task CommitAsync(DoubleRatchetSession updatedSession)
+        {
+            DoubleRatchetSession previous = _cryptoSession;
+            _cryptoSession = updatedSession;
+            if (_saveState == null)
+                return;
+
+            bool saved = false;
+            try
+            {
+                saved = await _saveState(this).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!saved)
+                    _cryptoSession = previous;
+            }
+
+            if (!saved)
+            {
+                throw new LibEmiddleException(
+                    $"The state of session {SessionId} could not be saved, so the operation was not carried out.",
+                    LibEmiddleErrorCode.StorageError);
+            }
         }
 
         /// <summary>
@@ -366,8 +440,7 @@ namespace LibEmiddle.Messaging.Chat
                 // Stamp the sender's long-term identity key so the receiver can route O(1)
                 encryptedMessage.SenderIdentityKey = LocalPublicKey;
 
-                // Update state
-                _cryptoSession = updatedSession;
+                await CommitAsync(updatedSession);
                 LastMessageSentAt = DateTime.UtcNow;
 
                 // Track in history and enforce retention limit
@@ -460,12 +533,12 @@ namespace LibEmiddle.Messaging.Chat
                     return null;
                 }
 
+                await CommitAsync(updatedSession);
+
                 // Record message ID AFTER successful decryption to avoid poisoning the tracker
                 // with messages that failed authentication.
                 TrackProcessedMessageId(messageDeduplicationKey);
 
-                // Update state
-                _cryptoSession = updatedSession;
                 LastMessageReceivedAt = DateTime.UtcNow;
 
                 // Track in history and enforce retention limit
