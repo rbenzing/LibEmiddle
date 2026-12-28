@@ -5,7 +5,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/rbenzing/LibEmiddle/dotnet.yml?branch=main&style=for-the-badge&label=build)](https://github.com/rbenzing/LibEmiddle/actions/workflows/dotnet.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg?style=for-the-badge)](./LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20%7C%2010.0-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
-[![Version](https://img.shields.io/badge/version-3.1.0-blue?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.1.1-blue?style=for-the-badge)](CHANGELOG.md)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/russellbenzing)
 
 **Secure end-to-end encryption for .NET — modern cryptographic protocols, production-ready**
@@ -600,7 +600,7 @@ Download the three `.nupkg` files into a folder, then use that folder as a packa
 
 ```bash
 dotnet nuget add source /path/to/downloaded/packages --name libemiddle
-dotnet add package LibEmiddle --version 3.1.0
+dotnet add package LibEmiddle --version 3.1.1
 ```
 
 ### Requirements
