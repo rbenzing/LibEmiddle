@@ -254,6 +254,42 @@ namespace LibEmiddle.Tests.Unit
                 "The received data should match the original");
         }
 
+        /// <summary>
+        /// A payload that names no sender cannot have its signature checked, so it is not
+        /// data from the linked device and must not be returned as if it were.
+        /// </summary>
+        [TestMethod]
+        [DataRow(null, DisplayName = "no sender key")]
+        [DataRow("", DisplayName = "empty sender key")]
+        public void DeviceManager_ProcessSyncMessage_ThatNamesNoSender_ShouldReturnNull(string senderPublicKey)
+        {
+            var mainDeviceKeyPair = Sodium.GenerateEd25519KeyPair();
+            var secondDeviceKeyPair = Sodium.GenerateEd25519KeyPair();
+            using var secondDeviceManager = new DeviceManager(secondDeviceKeyPair, _deviceLinkingService, _cryptoProvider);
+            secondDeviceManager.AddLinkedDevice(mainDeviceKeyPair.PublicKey);
+
+            var payload = new Dictionary<string, object>
+            {
+                ["data"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("unsigned data")),
+                ["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+            if (senderPublicKey != null)
+                payload["senderPublicKey"] = senderPublicKey;
+
+            // Encrypted exactly as CreateSyncMessages encrypts it, but never signed.
+            byte[] sharedSecret = _cryptoProvider.ScalarMult(
+                _cryptoProvider.ConvertEd25519PrivateKeyToX25519(mainDeviceKeyPair.PrivateKey),
+                _cryptoProvider.ConvertEd25519PublicKeyToX25519(secondDeviceKeyPair.PublicKey));
+            byte[] nonce = Nonce.GenerateNonce();
+            var message = new EncryptedMessage
+            {
+                Ciphertext = AES.AESEncrypt(JsonSerializer.SerializeToUtf8Bytes(payload), sharedSecret, nonce),
+                Nonce = nonce
+            };
+
+            Assert.IsNull(secondDeviceManager.ProcessSyncMessage(message, mainDeviceKeyPair.PublicKey));
+        }
+
         [TestMethod]
         public void DeviceManager_ProcessSyncMessage_WithTamperedMessage_ShouldReturnNull()
         {

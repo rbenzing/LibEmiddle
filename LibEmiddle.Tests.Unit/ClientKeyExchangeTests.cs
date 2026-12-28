@@ -202,6 +202,38 @@ namespace LibEmiddle.Tests.Unit
         }
 
         /// <summary>
+        /// The envelope's sender key is set by whoever delivers the message, and the handshake
+        /// does not cover it. A session filed under it would answer to a peer who had no part
+        /// in the handshake: here, what Alice sends to Bob would be encrypted to Mallory.
+        /// </summary>
+        [TestMethod]
+        [DataRow(KeyExchangeMode.Classical)]
+        [DataRow(KeyExchangeMode.Hybrid)]
+        public async Task KeyExchange_WhoseEnvelopeNamesAnotherSender_IsRefused(KeyExchangeMode mode)
+        {
+            if (mode == KeyExchangeMode.Hybrid)
+                PostQuantumTestSupport.RequirePlatformSupport();
+
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using var malloryScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope, mode);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope, mode);
+            using LibEmiddleClient mallory = await StartClientAsync(malloryScope, mode);
+
+            var (_, keyExchange) = await OpenSessionAsync(mallory, alice, await alice.GetPublicKeyBundleAsync());
+            byte[] mallorysKey = keyExchange.SenderKey;
+            keyExchange.SenderKey = bob.IdentityPublicKey;
+
+            Assert.IsNull(await alice.ProcessKeyExchangeMessageAsync(keyExchange),
+                "Mallory's handshake must not create a session filed under Bob.");
+
+            keyExchange.SenderKey = mallorysKey;
+            Assert.IsNotNull(await alice.ProcessKeyExchangeMessageAsync(keyExchange),
+                "Refusing a handshake for its envelope must not use up the prekeys it names.");
+        }
+
+        /// <summary>
         /// A client restarted with a different key exchange mode cannot publish the bundle it
         /// stored before: that bundle belongs to the other cipher suite.
         /// </summary>
