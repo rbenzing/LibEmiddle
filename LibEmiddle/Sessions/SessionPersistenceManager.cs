@@ -21,6 +21,26 @@ namespace LibEmiddle.Sessions
         private readonly SemaphoreSlim _ioLock = new(1, 1);
         private volatile bool _disposed;
 
+        /// <summary>
+        /// The identity whose sessions these are, or null when the caller did not name one.
+        /// </summary>
+        private readonly byte[]? _identityPublicKey;
+
+        /// <summary>
+        /// Short name for <see cref="_identityPublicKey"/>, part of its file and key names.
+        /// Both ends of a conversation have the same session ID, so without it two identities
+        /// that share a storage directory or a key store overwrite each other.
+        /// </summary>
+        private readonly string? _owner;
+
+        internal SessionPersistenceManager(ICryptoProvider cryptoProvider, string? storagePath, byte[] identityPublicKey)
+            : this(cryptoProvider, storagePath)
+        {
+            ArgumentNullException.ThrowIfNull(identityPublicKey);
+            _identityPublicKey = identityPublicKey.ToArray();
+            _owner = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(identityPublicKey))[..16];
+        }
+
         public SessionPersistenceManager(ICryptoProvider cryptoProvider, string? storagePath = null)
         {
             _cryptoProvider = cryptoProvider ?? throw new ArgumentNullException(nameof(cryptoProvider));
@@ -79,9 +99,24 @@ namespace LibEmiddle.Sessions
 
             try
             {
-                // Get the serialized state directly from the GroupSession
-                string groupState = await groupSession.GetSerializedStateAsync();
+                return await SaveGroupStateAsync(groupSession, await groupSession.GetSerializedStateAsync(), ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                LoggingManager.LogError(nameof(SessionPersistenceManager),
+                    $"Failed to save group session {session.SessionId}: {ex.Message}");
+                return false;
+            }
+        }
 
+        /// <summary>
+        /// Saves a group session whose state the caller has already serialized, which a group
+        /// session does while it holds its own lock.
+        /// </summary>
+        internal async Task<bool> SaveGroupStateAsync(GroupSession groupSession, string groupState, CancellationToken ct = default)
+        {
+            try
+            {
                 // Create the session data container
                 var dto = new SerializedSessionData
                 {
@@ -107,7 +142,7 @@ namespace LibEmiddle.Sessions
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 LoggingManager.LogError(nameof(SessionPersistenceManager),
-                    $"Failed to save group session {session.SessionId}: {ex.Message}");
+                    $"Failed to save group session {groupSession.SessionId}: {ex.Message}");
                 return false;
             }
         }
@@ -251,19 +286,32 @@ namespace LibEmiddle.Sessions
         {
             ArgumentNullException.ThrowIfNull(sessionId, nameof(sessionId));
 
-            string filePath = GetSessionFilePath(sessionId);
+            string filePath = GetSessionFilePath(sessionId, _owner);
 
             bool lockAcquired = false;
             try
             {
+                // A file from before files were named after their owner is deleted only if it
+                // is this identity's: it may belong to the other end of the conversation.
+                bool ownsEarlierFile = _owner != null && await ReadOwnSessionAsync(sessionId, null, ct) != null;
+
                 await _ioLock.WaitAsync(ct).ConfigureAwait(false);
                 lockAcquired = true;
 
-                if (!File.Exists(filePath))
-                    return false;
+                bool deleted = false;
+                if (ownsEarlierFile)
+                {
+                    KeyStorage.SecureDeleteFile(GetSessionFilePath(sessionId, null));
+                    deleted = true;
+                }
 
-                KeyStorage.SecureDeleteFile(filePath);
-                return true;
+                if (File.Exists(filePath))
+                {
+                    KeyStorage.SecureDeleteFile(filePath);
+                    deleted = true;
+                }
+
+                return deleted;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -297,10 +345,16 @@ namespace LibEmiddle.Sessions
                     .Where(name => !string.IsNullOrEmpty(name))
                     .Select(name =>
                     {
+                        // "{id}.{owner}", or "{id}" for a file from before owners were named.
+                        // URL-safe base64 has no '.', so the parts cannot be confused.
+                        string[] parts = name!.Split('.');
+                        if (parts.Length > 1 && _owner != null && parts[1] != _owner)
+                            return null;
+
                         try
                         {
                             // Reverse the URL-safe base64 encoding applied in GetSessionFilePath
-                            string padded = name!.Replace('-', '+').Replace('_', '/');
+                            string padded = parts[0].Replace('-', '+').Replace('_', '/');
                             int pad = padded.Length % 4;
                             if (pad != 0) padded += new string('=', 4 - pad);
                             return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(padded));
@@ -312,6 +366,7 @@ namespace LibEmiddle.Sessions
                     })
                     .Where(id => id != null)
                     .Cast<string>()
+                    .Distinct()
                     .ToArray();
 
                 return sessionIds ?? Array.Empty<string>();
@@ -336,12 +391,32 @@ namespace LibEmiddle.Sessions
             string json = JsonSerialization.Serialize(dto);
             byte[] data = Encoding.UTF8.GetBytes(json);
 
-            // Generate a key for encryption
-            byte[] key = _cryptoProvider.GenerateRandomBytes(32);
             byte[] nonce = _cryptoProvider.GenerateRandomBytes(Constants.NONCE_SIZE);
-
+            byte[]? key = null;
+            bool lockAcquired = false;
             try
             {
+                string filePath = GetSessionFilePath(dto.SessionId, _owner);
+
+                await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+                lockAcquired = true;
+
+                // A session keeps one storage key, stored before the first file that needs it.
+                // A new key on every save would have to be written separately from the file,
+                // and a crash between the two writes would leave the session unreadable.
+                string keyId = GetStorageKeyId(dto.SessionId, _owner);
+                key = await _cryptoProvider.RetrieveKeyAsync(keyId);
+                if (key == null)
+                {
+                    key = _cryptoProvider.GenerateRandomBytes(32);
+                    if (!await _cryptoProvider.StoreKeyAsync(keyId, key))
+                    {
+                        LoggingManager.LogError(nameof(SessionPersistenceManager),
+                            $"Failed to store encryption key for session {dto.SessionId}");
+                        return false;
+                    }
+                }
+
                 // Encrypt the data
                 byte[] encryptedData = _cryptoProvider.Encrypt(data, key, nonce, null);
 
@@ -357,46 +432,24 @@ namespace LibEmiddle.Sessions
 
                 string metadataJson = JsonSerialization.Serialize(metadata);
 
-                // Write to file
-                string filePath = GetSessionFilePath(dto.SessionId);
-
-                bool lockAcquired = false;
-                try
+                // Write beside the file and then replace it, so that a crash leaves either the
+                // old state or the new one.
+                string tempPath = filePath + ".tmp";
+                using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var writer = new BinaryWriter(fs))
                 {
-                    await _ioLock.WaitAsync(ct).ConfigureAwait(false);
-                    lockAcquired = true;
+                    // Write metadata length and metadata
+                    byte[] metadataBytes = Encoding.UTF8.GetBytes(metadataJson);
+                    writer.Write(metadataBytes.Length);
+                    writer.Write(metadataBytes);
 
-                    // Write metadata and encrypted data using binary approach
-                    using (var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None))
-                    using (var writer = new BinaryWriter(fs))
-                    {
-                        // Write metadata length and metadata
-                        byte[] metadataBytes = Encoding.UTF8.GetBytes(metadataJson);
-                        writer.Write(metadataBytes.Length);
-                        writer.Write(metadataBytes);
-
-                        // Write encrypted data
-                        writer.Write(encryptedData);
-                    }
-                }
-                finally
-                {
-                    if (lockAcquired)
-                        _ioLock.Release();
+                    // Write encrypted data
+                    writer.Write(encryptedData);
+                    writer.Flush();
+                    fs.Flush(flushToDisk: true);
                 }
 
-                // Store the encryption key in secure storage — outside _ioLock so key-storage
-                // round-trips (DPAPI / file I/O) don't block other session I/O operations.
-                bool keyStored = await _cryptoProvider.StoreKeyAsync($"session:{dto.SessionId}", key);
-                if (!keyStored)
-                {
-                    // Key wasn't persisted — the session file is unreadable without the key; remove it.
-                    KeyStorage.SecureDeleteFile(filePath);
-                    LoggingManager.LogError(nameof(SessionPersistenceManager),
-                        $"Failed to store encryption key for session {dto.SessionId}; session file removed.");
-                    return false;
-                }
-
+                File.Move(tempPath, filePath, overwrite: true);
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -406,14 +459,38 @@ namespace LibEmiddle.Sessions
             }
             finally
             {
+                if (lockAcquired)
+                    _ioLock.Release();
+
                 // Clear sensitive data
-                SecureMemory.SecureClear(key);
+                SecureMemory.SecureClear(data);
+                if (key != null)
+                    SecureMemory.SecureClear(key);
             }
         }
 
         private async Task<SerializedSessionData?> LoadAndDecryptSessionAsync(string sessionId, CancellationToken ct = default)
         {
-            string filePath = GetSessionFilePath(sessionId);
+            if (_owner == null || File.Exists(GetSessionFilePath(sessionId, _owner)))
+                return await ReadOwnSessionAsync(sessionId, _owner, ct);
+
+            SerializedSessionData? earlier = await ReadOwnSessionAsync(sessionId, null, ct);
+            if (earlier != null && await EncryptAndSaveSessionAsync(earlier, ct))
+            {
+                // Left behind, it would be an out-of-date copy of the ratchet state.
+                KeyStorage.SecureDeleteFile(GetSessionFilePath(sessionId, null));
+            }
+
+            return earlier;
+        }
+
+        /// <summary>
+        /// Reads the file for a session ID, or returns null if there is none, it cannot be
+        /// read, or it belongs to another identity.
+        /// </summary>
+        private async Task<SerializedSessionData?> ReadOwnSessionAsync(string sessionId, string? owner, CancellationToken ct)
+        {
+            string filePath = GetSessionFilePath(sessionId, owner);
 
             bool lockAcquired = false;
             try
@@ -449,7 +526,7 @@ namespace LibEmiddle.Sessions
                     throw new InvalidDataException("Failed to parse session metadata");
 
                 // Retrieve the encryption key
-                byte[]? key = await _cryptoProvider.RetrieveKeyAsync($"session:{sessionId}");
+                byte[]? key = await _cryptoProvider.RetrieveKeyAsync(GetStorageKeyId(sessionId, owner));
                 if (key == null)
                     throw new SecurityException($"Session key not found for {sessionId}");
 
@@ -462,7 +539,7 @@ namespace LibEmiddle.Sessions
                     string json = Encoding.UTF8.GetString(decryptedData);
                     var dto = JsonSerialization.Deserialize<SerializedSessionData>(json);
 
-                    return dto;
+                    return dto != null && IsOwn(dto) ? dto : null;
                 }
                 finally
                 {
@@ -543,7 +620,26 @@ namespace LibEmiddle.Sessions
             }
         }
 
-        private string GetSessionFilePath(string sessionId)
+        private static string GetStorageKeyId(string sessionId, string? owner) =>
+            owner == null ? $"session:{sessionId}" : $"session:{owner}:{sessionId}";
+
+        /// <summary>Whether stored session data belongs to this manager's identity.</summary>
+        private bool IsOwn(SerializedSessionData dto)
+        {
+            if (_identityPublicKey == null)
+                return true;
+
+            string identity = Convert.ToBase64String(_identityPublicKey);
+            if (dto.SessionType != SessionType.Group)
+                return dto.Properties.TryGetValue("LocalPublicKey", out string? local) && local == identity;
+
+            // A group session holds a receive key for its own user, filed under their identity.
+            return !string.IsNullOrEmpty(dto.GroupState) &&
+                   JsonSerialization.Deserialize<GroupSessionState>(dto.GroupState)?
+                       .KeyState?.ReceiverStates.ContainsKey(identity) == true;
+        }
+
+        private string GetSessionFilePath(string sessionId, string? owner)
         {
             // Reject session IDs that contain path traversal sequences or directory separators.
             // Base64 encoding below makes traversal impossible at the filesystem level, but we
@@ -561,7 +657,8 @@ namespace LibEmiddle.Sessions
             // regardless of what characters the session ID contains, including path separators and "..".
             string encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(sessionId))
                 .Replace('+', '-').Replace('/', '_').Replace("=", "");
-            string candidate = Path.Combine(_storagePath, $"{encoded}.session");
+            string name = owner == null ? encoded : $"{encoded}.{owner}";
+            string candidate = Path.Combine(_storagePath, $"{name}.session");
 
             // Canonicalize and assert containment — defense in depth against symlink and edge cases.
             string canonical = Path.GetFullPath(candidate);

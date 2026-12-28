@@ -46,6 +46,7 @@ public sealed partial class GroupSession
             {
                 _removedMembers.TryRemove(memberId, out _);
                 RecordJoinTime(memberPublicKey);
+                await SaveStateLockedAsync();
             }
 
             return added;
@@ -84,6 +85,7 @@ public sealed partial class GroupSession
 
                     // Rotate key after removing member for forward secrecy
                     await RotateKeyInternalAsync();
+                    await SaveStateLockedAsync();
                     return true;
                 }
             }

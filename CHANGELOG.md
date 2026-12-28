@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.4] - 2026-12-28
+
+### Security
+
+- **Session state was not saved after messages, so message keys were used again after a
+  restart.** A session was written when it was created, and not after messages were sent or
+  received. A restarted application that carried a conversation on derived keys it had already
+  used: the recipient rejected the message, and a group's message counter started again from
+  zero. Every release from 2.0.0 to 3.1.3 is affected.
+  - The state is now stored after every message and every group change, before the result is
+    returned. This applies to the client's methods and to `IChatSession` and `IGroupSession`
+    used directly.
+  - **Sessions saved by an earlier version still hold the state they were created with**,
+    unless your application saved them itself with `SaveSessionAsync`. That cannot be
+    repaired: delete such a session and open a new one, and for a group, rotate the key and
+    share it again.
+
+### Fixed
+
+- A group reloaded after a restart got a new session ID, so saving it added a second copy.
+- Group members, the position of each member's sender key, and the record of messages already
+  read were not saved. After a restart the member list held only yourself, messages from a
+  member who joined partway through could not be read, and a group message could be accepted
+  a second time.
+- A group whose ID contains `-` could not be reloaded.
+- Two identities that shared a storage directory or key store overwrote each other's copy of a
+  session they were both part of.
+
+### Changed
+
+- Sending or receiving a message writes to disk. If the state cannot be stored, the call throws
+  `LibEmiddleException` with the new error code `StorageError`; `ProcessChatMessageAsync` and
+  `ProcessGroupMessageAsync` return null, as for any message they cannot process. A message
+  that arrives through the transport at such a moment is logged and not delivered.
+- Session files are now named for the identity they belong to. Files written by earlier
+  versions are still read, and are renamed when first loaded. Earlier versions cannot read the
+  new files, so going back to one loses those sessions.
+
 ## [3.1.3] - 2026-12-28
 
 ### Security

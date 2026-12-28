@@ -82,7 +82,7 @@ CNSA 2.0 symmetric algorithm.
 |---|---|---|
 | 1:1 messages | AES-256-GCM, 96-bit nonce, 128-bit tag; the message header is the associated data | `Crypto/AES.cs`, `Protocol/MessageHeaderEncoding.cs` |
 | Group messages | AES-256-GCM | `Messaging/Group/GroupSession.Messaging.cs` |
-| Stored keys and sessions | AES-256-GCM | `KeyManagement/KeyStorage.cs`, `Sessions/SessionPersistenceManager.cs` |
+| Stored keys and sessions | AES-256-GCM, 96-bit random nonce for every write; each session file has its own key | `KeyManagement/KeyStorage.cs`, `Sessions/SessionPersistenceManager.cs` |
 
 ### Key derivation and hashing
 

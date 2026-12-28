@@ -95,6 +95,7 @@ public sealed partial class GroupSession
             LoggingManager.LogInformation(nameof(GroupSession),
                 $"Changed member role to {newRole} in group {GroupId}");
 
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -141,6 +142,7 @@ public sealed partial class GroupSession
             LoggingManager.LogInformation(nameof(GroupSession),
                 $"Granted permissions to member in group {GroupId}");
 
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -187,6 +189,7 @@ public sealed partial class GroupSession
             LoggingManager.LogInformation(nameof(GroupSession),
                 $"Revoked permissions from member in group {GroupId}");
 
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -238,6 +241,7 @@ public sealed partial class GroupSession
             LoggingManager.LogInformation(nameof(GroupSession),
                 $"Muted member for {duration} in group {GroupId}. Reason: {reason ?? "None"}");
 
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -279,6 +283,7 @@ public sealed partial class GroupSession
             LoggingManager.LogInformation(nameof(GroupSession),
                 $"Unmuted member in group {GroupId}");
 
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -322,6 +327,7 @@ public sealed partial class GroupSession
             member.Metadata[key] = value;
             member.LastActivity = DateTime.UtcNow;
 
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -466,6 +472,7 @@ public sealed partial class GroupSession
             LoggingManager.LogInformation(nameof(GroupSession),
                 $"Member joined group {GroupId} using invitation {invitationCode}");
 
+            await SaveStateLockedAsync();
             return true;
         }
         finally

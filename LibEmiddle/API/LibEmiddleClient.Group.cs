@@ -83,7 +83,18 @@ public sealed partial class LibEmiddleClient
             {
                 if (sessionId != null && sessionId.StartsWith($"group-{groupId}-"))
                 {
-                    var session = await _sessionManager.GetSessionAsync(sessionId);
+                    ISession session;
+                    try
+                    {
+                        session = await _sessionManager.GetSessionAsync(sessionId);
+                    }
+                    catch (KeyNotFoundException)
+                    {
+                        // Listed but not readable by this identity; there may be another file
+                        // for the group. The session manager has logged why.
+                        continue;
+                    }
+
                     if (session is IGroupSession groupSession && groupSession.GroupId == groupId)
                     {
                         return groupSession;

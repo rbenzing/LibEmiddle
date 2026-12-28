@@ -5,6 +5,7 @@ using LibEmiddle.Core;
 using LibEmiddle.Crypto;
 using LibEmiddle.Domain;
 using LibEmiddle.Domain.Enums;
+using LibEmiddle.Domain.Exceptions;
 
 namespace LibEmiddle.Messaging.Group;
 
@@ -63,9 +64,19 @@ public sealed partial class GroupSession : IGroupSession, ISession, IDisposable
     private sealed class SeenMessageIdSet
     {
         private readonly ConcurrentDictionary<string, byte> _ids = new();
-        private readonly Queue<string> _order = new();
+        private Queue<string> _order = new();
 
         public bool Contains(string messageId) => _ids.ContainsKey(messageId);
+
+        /// <summary>The recorded IDs, oldest first.</summary>
+        public IEnumerable<string> IdsInOrder => _order;
+
+        /// <summary>Removes an ID whose message could not be accepted after all.</summary>
+        public void Forget(string messageId)
+        {
+            if (_ids.TryRemove(messageId, out _))
+                _order = new Queue<string>(_order.Where(id => id != messageId));
+        }
 
         /// <summary>
         /// Records <paramref name="messageId"/> as seen if it is not already present, then
@@ -92,23 +103,83 @@ public sealed partial class GroupSession : IGroupSession, ISession, IDisposable
     private readonly object _statisticsLock = new object();
 
     // ISession interface properties
-    public string SessionId { get; }
+    public string SessionId { get; private set; }
     public SessionType Type => SessionType.Group;
     public SessionState State { get; private set; }
-    public DateTime CreatedAt { get; }
+    public DateTime CreatedAt { get; private set; }
 
     // IGroupSession interface properties
     public string GroupId => _groupId;
     public byte[] ChainKey => _currentChainKey;
     public uint Iteration => _currentIteration;
     public KeyRotationStrategy RotationStrategy { get; set; }
-    public byte[] CreatorPublicKey { get; }
+    public byte[] CreatorPublicKey { get; private set; }
     public byte[] CreatorIdentityKey => CreatorPublicKey;
     public DateTime KeyEstablishmentTimestamp => DateTimeOffset.FromUnixTimeMilliseconds(_lastRotationTimestamp).UtcDateTime;
     public IReadOnlyDictionary<string, string>? Metadata { get; private set; }
 
     // Events
     public event EventHandler<SessionStateChangedEventArgs>? StateChanged;
+
+    /// <summary>
+    /// Stores this session's serialized state, returning false if it could not. Set by
+    /// whoever persists the session; null for a session nobody stores.
+    /// </summary>
+    private Func<GroupSession, string, Task<bool>>? _saveState;
+
+    /// <summary>
+    /// Has every later change stored by <paramref name="saveState"/>, or stops storing them
+    /// when it is null. Waits for an operation in progress.
+    /// </summary>
+    internal async Task PersistWithAsync(Func<GroupSession, string, Task<bool>>? saveState)
+    {
+        if (_disposed)
+            return;
+
+        await _sessionLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _saveState = saveState;
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stores the current state. Saving goes through the session so that an older state
+    /// cannot be written over the one an operation in progress is about to store.
+    /// </summary>
+    internal async Task<bool> SaveAsync()
+    {
+        ThrowIfDisposed();
+
+        await _sessionLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            return _saveState != null && await _saveState(this, SerializeStateLocked()).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stores the state after a change, before anything derived from it reaches the caller:
+    /// after a restart the same key would be derived again. Must be called while
+    /// <see cref="_sessionLock"/> is held.
+    /// </summary>
+    private async Task SaveStateLockedAsync()
+    {
+        if (_saveState != null && !await _saveState(this, SerializeStateLocked()).ConfigureAwait(false))
+        {
+            throw new LibEmiddleException(
+                $"The state of group session {SessionId} could not be saved.",
+                LibEmiddleErrorCode.StorageError);
+        }
+    }
 
     /// <summary>
     /// Initializes a new GroupSession with the specified parameters.
@@ -185,12 +256,13 @@ public sealed partial class GroupSession : IGroupSession, ISession, IDisposable
 
                 // Process our own distribution message so we can decrypt our own messages
                 var ownDistribution = CreateDistributionMessage();
-                ProcessDistributionMessage(ownDistribution);
+                ApplyDistributionMessage(ownDistribution);
             }
 
             var previousState = State;
             State = SessionState.Active;
             OnStateChanged(previousState, State);
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -213,6 +285,7 @@ public sealed partial class GroupSession : IGroupSession, ISession, IDisposable
             var previousState = State;
             State = SessionState.Suspended;
             OnStateChanged(previousState, State);
+            await SaveStateLockedAsync();
             return true;
         }
         finally
@@ -304,4 +377,7 @@ public class GroupSessionState
     public KeyRotationStrategy RotationStrategy { get; set; }
     public GroupKeyState? KeyState { get; set; }
     public GroupInfo? GroupInfo { get; set; }
+    public Dictionary<string, List<string>> SeenMessageIds { get; set; } = new();
+    public Dictionary<string, long> LastSeenSequences { get; set; } = new();
+    public Dictionary<string, long> JoinTimestamps { get; set; } = new();
 }

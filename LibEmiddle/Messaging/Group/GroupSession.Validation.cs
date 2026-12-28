@@ -165,6 +165,25 @@ public sealed partial class GroupSession
             (_, existing) => sequenceNumber > existing ? sequenceNumber : existing);
     }
 
+    /// <summary>
+    /// Undoes <see cref="RecordMessageSeen"/>. The last-seen sequence only matters for messages
+    /// without an ID, whose sequence is their timestamp.
+    /// </summary>
+    private void ForgetMessage(EncryptedGroupMessage message)
+    {
+        string senderId = GetMemberId(message.SenderIdentityKey!);
+
+        if (!string.IsNullOrEmpty(message.MessageId))
+        {
+            if (_seenMessageIds.TryGetValue(senderId, out var seen))
+                seen.Forget(message.MessageId);
+        }
+        else
+        {
+            _lastSeenSequence.TryRemove(senderId, out _);
+        }
+    }
+
     private bool HasPermission(GroupOperation operation)
     {
         string userId = GetMemberId(_identityKeyPair.PublicKey);

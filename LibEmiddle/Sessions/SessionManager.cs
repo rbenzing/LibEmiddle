@@ -35,7 +35,8 @@ namespace LibEmiddle.Sessions
         private readonly IDoubleRatchetProtocol _doubleRatchetProtocol = doubleRatchetProtocol ?? throw new ArgumentNullException(nameof(doubleRatchetProtocol));
         private readonly KeyPair _identityKeyPair = identityKeyPair;
 
-        private readonly SessionPersistenceManager _persistenceManager = new(cryptoProvider, sessionStoragePath);
+        private readonly SessionPersistenceManager _persistenceManager =
+            new(cryptoProvider, sessionStoragePath, identityKeyPair.PublicKey!);
         private readonly ProtocolAdapter _protocolAdapter = new(
                 x3dhProtocol,
                 doubleRatchetProtocol,
@@ -108,6 +109,24 @@ namespace LibEmiddle.Sessions
         private readonly SemaphoreSlim _operationLock = new(1, 1);
         private volatile bool _disposed;
 
+        /// <summary>
+        /// Makes this the session for its ID and has its state stored whenever it changes.
+        /// </summary>
+        private async Task TrackAsync(ISession session)
+        {
+            if (session is ChatSession chat)
+            {
+                await chat.PersistWithAsync(s => _persistenceManager.SaveChatSessionAsync(s)).ConfigureAwait(false);
+                IndexChatSession(chat);
+            }
+            else if (session is GroupSession group)
+            {
+                await group.PersistWithAsync((s, state) => _persistenceManager.SaveGroupStateAsync(s, state)).ConfigureAwait(false);
+            }
+
+            _activeSessions[session.SessionId] = session;
+        }
+
         /// <inheritdoc/>
         public async Task<ISession> CreateSessionAsync(byte[] recipientKey, object? options = null)
         {
@@ -161,7 +180,7 @@ namespace LibEmiddle.Sessions
                     var groupSession = await LoadGroupSessionAsync(sessionId);
                     if (groupSession != null)
                     {
-                        _activeSessions[sessionId] = groupSession;
+                        await TrackAsync(groupSession);
                         return groupSession;
                     }
                 }
@@ -170,9 +189,7 @@ namespace LibEmiddle.Sessions
                     var chatSession = await LoadChatSessionAsync(sessionId);
                     if (chatSession != null)
                     {
-                        _activeSessions[sessionId] = chatSession;
-                        if (chatSession is Messaging.Chat.ChatSession cs)
-                            IndexChatSession(cs);
+                        await TrackAsync(chatSession);
                         return chatSession;
                     }
                 }
@@ -191,22 +208,17 @@ namespace LibEmiddle.Sessions
             ThrowIfDisposed();
             ArgumentNullException.ThrowIfNull(session, nameof(session));
 
-            // Cache in memory
-            _activeSessions[session.SessionId] = session;
-
-            // Update sender-key routing index for chat sessions
-            if (session is Messaging.Chat.ChatSession cs)
-                IndexChatSession(cs);
+            await TrackAsync(session);
 
             // Persist to disk based on session type
+            if (session is ChatSession chat)
+                return await chat.SaveAsync();
+            if (session is GroupSession group)
+                return await group.SaveAsync();
             if (session is IChatSession chatSession)
-            {
                 return await _persistenceManager.SaveChatSessionAsync(chatSession);
-            }
-            else if (session is IGroupSession groupSession)
-            {
+            if (session is IGroupSession groupSession)
                 return await _persistenceManager.SaveGroupSessionAsync(groupSession);
-            }
 
             return false;
         }
@@ -217,11 +229,19 @@ namespace LibEmiddle.Sessions
             ThrowIfDisposed();
             ArgumentException.ThrowIfNullOrEmpty(sessionId, nameof(sessionId));
 
-            // Remove from memory and update sender-key index
-            if (_activeSessions.TryRemove(sessionId, out var removed) &&
-                removed is Messaging.Chat.ChatSession removedChat)
+            // Remove from memory and update sender-key index. The application may still hold
+            // the session, so it stops being stored before its file goes.
+            if (_activeSessions.TryRemove(sessionId, out var removed))
             {
-                UnindexChatSession(removedChat);
+                if (removed is ChatSession removedChat)
+                {
+                    await removedChat.PersistWithAsync(null);
+                    UnindexChatSession(removedChat);
+                }
+                else if (removed is GroupSession removedGroup)
+                {
+                    await removedGroup.PersistWithAsync(null);
+                }
             }
 
             // Delete from disk
@@ -349,12 +369,8 @@ namespace LibEmiddle.Sessions
                     await chatSession.ActivateAsync();
                 }
 
-                // Cache the session and update sender-key routing index
-                _activeSessions[chatSession.SessionId] = chatSession;
-                IndexChatSession(chatSession);
-
-                // Persist the session
-                await _persistenceManager.SaveChatSessionAsync(chatSession);
+                await TrackAsync(chatSession);
+                await chatSession.SaveAsync();
 
                 LoggingManager.LogInformation("SessionManager", $"Successfully created chat session {sessionId}");
 
@@ -534,12 +550,8 @@ namespace LibEmiddle.Sessions
                     await chatSession.ActivateAsync();
                 }
 
-                // Cache the session and update sender-key routing index
-                _activeSessions[chatSession.SessionId] = chatSession;
-                IndexChatSession(chatSession);
-
-                // Persist the session
-                await _persistenceManager.SaveChatSessionAsync(chatSession);
+                await TrackAsync(chatSession);
+                await chatSession.SaveAsync();
 
                 LoggingManager.LogInformation("SessionManager", $"Successfully created chat session {sessionId} from key exchange");
 
@@ -584,11 +596,8 @@ namespace LibEmiddle.Sessions
                 // Activate the session
                 await groupSession.ActivateAsync();
 
-                // Cache the session
-                _activeSessions[groupSession.SessionId] = groupSession;
-
-                // Persist the session
-                await _persistenceManager.SaveGroupSessionAsync(groupSession);
+                await TrackAsync(groupSession);
+                await groupSession.SaveAsync();
 
                 LoggingManager.LogInformation("SessionManager", $"Successfully created group session {groupSession.SessionId}");
 
@@ -630,10 +639,7 @@ namespace LibEmiddle.Sessions
 
             IChatSession? stored = await LoadChatSessionAsync(sessionId);
             if (stored is ChatSession chatSession)
-            {
-                _activeSessions[sessionId] = chatSession;
-                IndexChatSession(chatSession);
-            }
+                await TrackAsync(chatSession);
 
             return stored;
         }
@@ -647,39 +653,9 @@ namespace LibEmiddle.Sessions
         {
             try
             {
-                // Extract the group ID from the session ID (format: "group-{groupId}-{guid}")
-                // The group name is not stored in the session ID — it is restored from serialized state.
-                var parts = sessionId.Split('-');
-                if (parts.Length < 2 || string.IsNullOrEmpty(parts[1]))
-                {
-                    LoggingManager.LogError("SessionManager", $"Invalid group session ID format: {sessionId}");
-                    return null;
-                }
-
-                string groupId = parts[1];
-
-                // Create a new GroupSession instance with an empty group name placeholder;
-                // the real name will be restored by RestoreSerializedStateAsync below.
-                var groupSession = new GroupSession(
-                    groupId,
-                    string.Empty,
-                    _identityKeyPair,
-                    KeyRotationStrategy.Standard); // Default strategy, will be restored from state
-
-                // Load and restore the serialized state
-                var serializedState = await _persistenceManager.LoadGroupSessionStateAsync(sessionId);
-                if (!string.IsNullOrEmpty(serializedState))
-                {
-                    bool restored = await groupSession.RestoreSerializedStateAsync(serializedState);
-                    if (restored)
-                    {
-                        LoggingManager.LogInformation("SessionManager", $"Successfully loaded group session {sessionId}");
-                        return groupSession;
-                    }
-                }
-
-                LoggingManager.LogWarning("SessionManager", $"Failed to restore group session state for {sessionId}");
-                return null;
+                // The group ID comes from the stored state: a session ID cannot be split back
+                // into its parts when the group ID itself contains the separator.
+                return await _persistenceManager.LoadGroupSessionAsync(sessionId, _identityKeyPair);
             }
             catch (Exception ex)
             {
