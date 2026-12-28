@@ -234,6 +234,90 @@ namespace LibEmiddle.Tests.Unit
         }
 
         /// <summary>
+        /// Anyone can name Bob's public key as their own in a handshake. They cannot send a
+        /// message that decrypts, but the session it creates must not get in the way of the
+        /// real one.
+        /// </summary>
+        private static async Task<IChatSession> ForgeHandshakeClaimingAsync(
+            LibEmiddleClient claimed, LibEmiddleClient mallory, LibEmiddleClient victim)
+        {
+            IChatSession session = await mallory.CreateChatSessionAsync(await victim.GetPublicKeyBundleAsync());
+            MailboxMessage keyExchange = mallory.CreateKeyExchangeMessage(session);
+            keyExchange.SenderKey = claimed.IdentityPublicKey;
+            keyExchange.Metadata["SenderIdentityKey"] = Convert.ToBase64String(claimed.IdentityPublicKey);
+
+            IChatSession forged = await victim.ProcessKeyExchangeMessageAsync(keyExchange);
+            Assert.IsNotNull(forged, "Nothing in the handshake shows that it is not from the peer it names.");
+            return forged;
+        }
+
+        [TestMethod]
+        [DataRow(KeyExchangeMode.Classical)]
+        [DataRow(KeyExchangeMode.Hybrid)]
+        public async Task ForgedHandshakeClaimingAPeer_DoesNotStopThatPeersMessages(KeyExchangeMode mode)
+        {
+            if (mode == KeyExchangeMode.Hybrid)
+                PostQuantumTestSupport.RequirePlatformSupport();
+
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using var malloryScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope, mode);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope, mode);
+            using LibEmiddleClient mallory = await StartClientAsync(malloryScope, mode);
+
+            var (bobSession, keyExchange) = await OpenSessionAsync(bob, alice, await alice.GetPublicKeyBundleAsync());
+            Assert.IsNotNull(await alice.ProcessKeyExchangeMessageAsync(keyExchange));
+            Assert.AreEqual("one", await alice.ProcessChatMessageAsync(await bobSession.EncryptAsync("one")));
+
+            await ForgeHandshakeClaimingAsync(bob, mallory, alice);
+
+            Assert.AreEqual("two", await alice.ProcessChatMessageAsync(await bobSession.EncryptAsync("two")));
+        }
+
+        [TestMethod]
+        public async Task ForgedHandshakeClaimingAPeer_IsNotUsedToSendToThatPeer()
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using var malloryScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+            using LibEmiddleClient mallory = await StartClientAsync(malloryScope);
+
+            // Alice has Bob's bundle but no session with him.
+            IChatSession earlier = await alice.CreateChatSessionAsync(await bob.GetPublicKeyBundleAsync());
+            Assert.IsTrue(await alice.DeleteSessionAsync(earlier.SessionId));
+
+            IChatSession forged = await ForgeHandshakeClaimingAsync(bob, mallory, alice);
+
+            EncryptedMessage toBob = await alice.SendChatMessageAsync(bob.IdentityPublicKey, "for Bob");
+
+            Assert.AreNotEqual(forged.SessionId, toBob.SessionId);
+            MailboxMessage opening = alice.CreateKeyExchangeMessage(await alice.GetChatSessionAsync(toBob.SessionId));
+            Assert.IsNotNull(await bob.ProcessKeyExchangeMessageAsync(opening));
+            Assert.AreEqual("for Bob", await bob.ProcessChatMessageAsync(toBob));
+        }
+
+        [TestMethod]
+        [DataRow(null, DisplayName = "no session named")]
+        [DataRow("chat-0123456789abcdef", DisplayName = "a session this client does not have")]
+        public async Task ChatMessage_ForNoKnownSession_IsRejected(string sessionId)
+        {
+            using var aliceScope = new ClientIdentityScope();
+            using var bobScope = new ClientIdentityScope();
+            using LibEmiddleClient alice = await StartClientAsync(aliceScope);
+            using LibEmiddleClient bob = await StartClientAsync(bobScope);
+            var (session, keyExchange) = await OpenSessionAsync(alice, bob, await bob.GetPublicKeyBundleAsync());
+            Assert.IsNotNull(await bob.ProcessKeyExchangeMessageAsync(keyExchange));
+
+            EncryptedMessage message = await session.EncryptAsync("hello");
+            message.SessionId = sessionId;
+
+            Assert.IsNull(await bob.ProcessChatMessageAsync(message));
+        }
+
+        /// <summary>
         /// A client restarted with a different key exchange mode cannot publish the bundle it
         /// stored before: that bundle belongs to the other cipher suite.
         /// </summary>

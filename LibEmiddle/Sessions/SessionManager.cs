@@ -702,7 +702,9 @@ namespace LibEmiddle.Sessions
             // Fast path: check the in-memory session cache
             foreach (var kv in _activeSessions)
             {
-                if (kv.Value is Messaging.Chat.ChatSession cs &&
+                // A session that cannot send has only a handshake behind it, which anyone can
+                // make in a peer's name, so it does not count as a session with that peer.
+                if (kv.Value is Messaging.Chat.ChatSession { CanSend: true } cs &&
                     SecureMemory.SecureCompare(cs.RemotePublicKey, recipientPublicKey))
                 {
                     return cs;

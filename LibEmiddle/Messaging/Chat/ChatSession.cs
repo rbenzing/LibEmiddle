@@ -31,6 +31,13 @@ namespace LibEmiddle.Messaging.Chat
         public byte[] RemotePublicKey { get; }
         public byte[] LocalPublicKey { get; }
 
+        /// <summary>
+        /// False for a session opened by a peer's handshake until a message from that peer has
+        /// been decrypted. That message is also the first proof that the peer holds the
+        /// identity key the handshake names.
+        /// </summary>
+        internal bool CanSend => _cryptoSession.ReceiverRatchetPublicKey != null;
+
         // Additional properties
         public DateTime CreatedAt { get; }
         public DateTime? LastMessageSentAt { get; private set; }

@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.3] - 2026-12-28
+
+### Security
+
+- **A handshake in another peer's name could cut off that peer.** Anyone who could deliver a
+  key exchange message could put a peer's public key in it. The session it created could not
+  read anything, but it took over the peer's place: the peer's later messages were rejected,
+  and `SendChatMessageAsync` could pick the unusable session and fail. Every release from
+  2.6.0 to 3.1.2 is affected.
+  - A chat message is now processed by the session it names in
+    `EncryptedMessage.SessionId`, whatever its sender key says.
+  - `SendChatMessageAsync(recipientPublicKey, ...)` ignores a session that has not yet
+    received a message from the peer. If there is no other session, it opens one, which needs
+    the peer's key bundle; before, it failed with "Receiver's ratchet public key not set".
+  - A session created from an incoming handshake is still no proof of who sent it until a
+    message has arrived through it. `SessionManager.TryGetSessionIdBySenderKey` is no longer
+    used by the library; do not rely on it to identify a peer's session.
+
 ## [3.1.2] - 2026-12-28
 
 ### Security
