@@ -346,6 +346,17 @@ namespace LibEmiddle.Protocol
                     return null;
                 }
 
+                // The envelope's sender key is set by whoever delivers the message, while the
+                // key agreement uses the identity key in the handshake. A session is filed under
+                // the peer's key, so the two have to be the same.
+                if (!SecureMemory.SecureCompare(senderIdentityKey, mailboxMessage.SenderKey))
+                {
+                    LoggingManager.LogSecurityEvent(nameof(ProtocolAdapter),
+                        "Refused a key exchange message: its sender key is not the identity key of its handshake.",
+                        isAlert: true);
+                    return null;
+                }
+
                 // Optional one-time prekey ID
                 uint? oneTimePreKeyId = null;
                 if (mailboxMessage.Metadata.TryGetValue("OneTimePreKeyId", out var oneTimePreKeyIdStr) &&

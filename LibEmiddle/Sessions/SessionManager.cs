@@ -506,7 +506,7 @@ namespace LibEmiddle.Sessions
                 // Create the chat session
                 var chatSession = new ChatSession(
                     drSession,
-                    mailboxMessage.SenderKey,
+                    initialMessageData.SenderIdentityKeyPublic,
                     _identityKeyPair.PublicKey!,
                     _doubleRatchetProtocol)
                 {

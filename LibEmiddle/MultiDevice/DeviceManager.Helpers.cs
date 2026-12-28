@@ -156,42 +156,44 @@ public partial class DeviceManager
 
             syncMessage.Data = syncData;
 
-            // Validate the sync message using the validator
-            // We need to validate against the original Ed25519 key, not the normalized X25519 key
-            // The sync message contains the Ed25519 sender key, so we need to convert the X25519 device key back
-            // or find the original Ed25519 key that corresponds to this X25519 key
-            if (syncMessage.SenderPublicKey != null)
+            // The signature can only be checked against a named sender, so a payload that
+            // names none is refused.
+            if (syncMessage.SenderPublicKey == null)
             {
-                // Check if the sender's Ed25519 key normalizes to the same X25519 key as the device key
-                byte[]? normalizedSenderKey = NormalizeDeviceKey(syncMessage.SenderPublicKey);
-                bool isValidSender = false;
+                LoggingManager.LogWarning(nameof(DeviceManager), "Sync message names no sender");
+                return null;
+            }
 
-                if (normalizedSenderKey != null)
-                {
-                    try
-                    {
-                        isValidSender = SecureMemory.SecureCompare(normalizedSenderKey, deviceKey);
-                    }
-                    finally
-                    {
-                        SecureMemory.SecureClear(normalizedSenderKey);
-                    }
-                }
+            // The device key is X25519 and the payload carries the sender's Ed25519 key, so
+            // the two are compared in X25519 form.
+            byte[]? normalizedSenderKey = NormalizeDeviceKey(syncMessage.SenderPublicKey);
+            bool isValidSender = false;
 
-                if (!isValidSender)
+            if (normalizedSenderKey != null)
+            {
+                try
                 {
-                    LoggingManager.LogWarning(nameof(DeviceManager),
-                        "Sync message sender does not match expected device");
-                    return null;
+                    isValidSender = SecureMemory.SecureCompare(normalizedSenderKey, deviceKey);
                 }
+                finally
+                {
+                    SecureMemory.SecureClear(normalizedSenderKey);
+                }
+            }
 
-                // Now validate the message signature using the sender's Ed25519 key
-                if (!_syncMessageValidator.ValidateSyncMessage(syncMessage, syncMessage.SenderPublicKey))
-                {
-                    LoggingManager.LogWarning(nameof(DeviceManager),
-                        "Sync message validation failed");
-                    return null;
-                }
+            if (!isValidSender)
+            {
+                LoggingManager.LogWarning(nameof(DeviceManager),
+                    "Sync message sender does not match expected device");
+                return null;
+            }
+
+            // Now validate the message signature using the sender's Ed25519 key
+            if (!_syncMessageValidator.ValidateSyncMessage(syncMessage, syncMessage.SenderPublicKey))
+            {
+                LoggingManager.LogWarning(nameof(DeviceManager),
+                    "Sync message validation failed");
+                return null;
             }
 
             return syncData;

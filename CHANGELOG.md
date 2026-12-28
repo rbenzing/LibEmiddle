@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.2] - 2026-12-28
+
+### Security
+
+- **A forged sender key on a key exchange message let an attacker read messages meant for
+  someone else.** The session was filed under `MailboxMessage.SenderKey`, which the handshake
+  does not cover. Whoever could deliver a message could run a handshake with their own keys,
+  name another peer as the sender, and then receive what the recipient sent to that peer
+  through `SendChatMessageAsync`. A key exchange message whose sender key is not the identity
+  key of its handshake is now refused. Every release from 2.0.0 to 3.1.1 is affected, in both key
+  exchange modes. A session created by an earlier version is not checked again: if a mailbox
+  may have been tampered with, delete the sessions that incoming handshakes created and open
+  them again.
+- **A device sync message that named no sender was accepted without a signature check.**
+  `ProcessSyncMessage` now returns `null` for it. Producing such a message took the private
+  key of one of the two devices. Every release from 2.0.0 to 3.1.1 is affected.
+
 ## [3.1.1] - 2026-12-28
 
 ### Security
